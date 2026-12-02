@@ -51,8 +51,9 @@ describe('命令层静态禁令', () => {
   });
 
   it('项目族三函数：命令层统一开事务与副作用', () => {
-    const src = read('src/render-work.js');
-    ['affairApplyProgress', 'advanceAffairStep', 'completeAffair'].forEach(name => {
+    const src = read('src/affair-core.js');
+    // 预算闸门拆分后，真正开事务的是 affairAdvanceRun（步骤推进 / 收口 / 指定格数共用一条）。
+    ['affairApplyProgress', 'affairAdvanceRun'].forEach(name => {
       const body = bodyOf(src, name);
       expect(body, name).toMatch(/runCommand\(/);
       expect(body, name).not.toMatch(/Ledger\.txn\(/);
@@ -61,6 +62,61 @@ describe('命令层静态禁令', () => {
       expect(body, name).not.toMatch(/\btoast\(/);
       expect(body, name).not.toMatch(/\bcommit\(/);
     });
+    // UI 壳允许 toast（skip 提示 / 取消提示），但不得自己开事务或落盘渲染
+    ['_completeAffairStep', 'advanceAffairStep', 'completeAffair'].forEach(name => {
+      const body = bodyOf(src, name);
+      expect(body, name).not.toMatch(/Ledger\.txn\(/);
+      expect(body, name).not.toMatch(/\bsave\(\)/);
+      expect(body, name).not.toMatch(/\brender\(\)/);
+      expect(body, name).not.toMatch(/\bcommit\(/);
+    });
+  });
+
+  it('AI 接口第一段：创建走 runCommand，读取不开事务也不补 stepId', () => {
+    const src = read('src/affair-core.js');
+    const create = bodyOf(src, 'affairCreate');
+    // 写入口只允许经命令层；不许自己开 Ledger.txn
+    expect(create).toMatch(/runCommand\(/);
+    expect(create).not.toMatch(/Ledger\.txn\(/);
+    // 读路径必须纯粹：不开事务、不写 stepId
+    const get = bodyOf(src, 'affairGet');
+    expect(get).not.toMatch(/runCommand\(/);
+    expect(get).not.toMatch(/ensureAffairStepIds/);
+    [create, get].forEach(body => {
+      expect(body).not.toMatch(/\btoast\(/);
+      expect(body).not.toMatch(/\bsave\(\)/);
+      expect(body).not.toMatch(/\brender\(\)/);
+      expect(body).not.toMatch(/\bcommit\(/);
+      expect(body).not.toMatch(/document\.|getElementById|querySelector|innerHTML/);
+    });
+  });
+
+  it('预算判定与 AI 推进入口：不弹窗、不提示、不碰 DOM', () => {
+    const src = read('src/affair-core.js');
+    ['affairPlanBudget', 'affairAdvance'].forEach(name => {
+      const body = bodyOf(src, name);
+      expect(body, name).not.toMatch(/\btoast\(/);
+      expect(body, name).not.toMatch(/openBudgetAmountDialog|document\.|getElementById|querySelector|innerHTML/);
+    });
+  });
+
+  it('AI 接口第三段：步骤完成 / 追加步骤 / 列表都不提示、不弹窗、不碰 DOM', () => {
+    const src = read('src/affair-core.js');
+    ['affairStepRefInput', 'affairCompleteStep', 'affairAddStepCore', 'affairList'].forEach(name => {
+      const body = bodyOf(src, name);
+      expect(body, name).not.toMatch(/\btoast\(/);
+      expect(body, name).not.toMatch(/openBudgetAmountDialog|document\.|getElementById|querySelector|innerHTML/);
+      expect(body, name).not.toMatch(/\bsave\(\)/);
+      expect(body, name).not.toMatch(/\brender\(\)/);
+      expect(body, name).not.toMatch(/\bcommit\(/);
+    });
+    // 写入走命令层；读路径不开事务、不补 stepId
+    expect(bodyOf(src, 'affairAddStepCore')).toMatch(/runCommand\(/);
+    expect(bodyOf(src, 'affairCompleteStep')).not.toMatch(/runCommand\(/);   // 复用 affairAdvanceRun
+    expect(bodyOf(src, 'affairList')).not.toMatch(/runCommand\(/);
+    expect(bodyOf(src, 'affairList')).not.toMatch(/ensureAffairStepIds/);
+    // 追加步骤明确不可撤销：不得压撤销快照（快照只有 {id,doneAt}，加步骤回不滚）
+    expect(bodyOf(src, 'affairAddStepCore')).not.toMatch(/affairPushUndo|ensureAffairStepIds/);
   });
 
   it('budget.js 已达整模块级：不得 import 落盘/渲染/提示，也不得直接调用它们', () => {

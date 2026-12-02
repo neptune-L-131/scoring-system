@@ -2,7 +2,7 @@ import { ASSET_VERSION, BUDGET_LEDGER_MAX, BUDGET_PERIOD_KEEP, BUDGET_VERSION, F
 import { normalizeChoreCycle, normalizeChoreHistory } from './chore-cycle.js';
 import { normalizeChoreTags } from './chore-list.js';
 import { defaultExecBuys } from './exec-quota.js';
-import { defaultWatermark, now, uid } from './pure.js';
+import { now, uid } from './pure.js';
 // defaults.js —— 默认状态与默认配置工厂
 // 由 state/normalize 抽离（第六轮循环依赖治理），返回值逐字未改。
 
@@ -107,20 +107,19 @@ function defaultAssetCards(){
 function newExtState(){
   return{
     stats:{lifetimeVitalityIn:0,lifetimeVitalityOut:0,lifetimeProgressIn:0,lifetimeProgressOut:0,lifetimeAchievementIn:0,lifetimeAchievementOut:0,totalCheckins:0,totalPurchases:0,lifetimeAchievementEarned:0,version:STATS_VERSION,lastDay:null,daily:{},invisible:{vitality:0,achievement:0,progress:{},cards:{}},evicted:{vitality:0,achievement:0,progress:{},cards:{}},updatedAt:null},
-    watermarks:{vitality:defaultWatermark(),achievement:defaultWatermark(),totalProgress:defaultWatermark(),progress:{}},
     budgets:defaultBudgetsState(),
-    audit:[],
     activity:{},
     achievementCounted:{},
     shadow:[],
-    features:{audit:true},
     // 阶段 4 运行层：资产周期计量与动作流运行记录（缺省空结构，懒安全）
     assetMeters:{v:ASSET_VERSION,byAsset:{},idem:{}},
     flowRuns:{v:FLOW_VERSION,seq:0,byId:{},recent:[]},
     // 执行权商品的本周期购买次数：不随购买流水裁剪而丢失
     execBuys:defaultExecBuys(),
     // 阶段 5 事件触发：只做事件记录的数据结构，不参与任何执行
-    events:{v:1,recent:[]}
+    events:{v:1,recent:[]},
+    // 判定留痕：点态指标当时求值的影子记录（只给 AI 解释用，不参与计算）
+    traces:[]
   };
 }
 function defaults(){

@@ -5,6 +5,7 @@ import { FlowEngine } from './flow-engine.js';
 import { processDailyTaskDebts, processLoansWithDecayReserve } from './debt.js';
 import { dayKey } from './pure.js';
 import { processChoreDecay } from './render-work.js';
+import { freezeClosedWeeks } from './score.js';
 // startup.js —— 启动时的一次性处理器（债务/贷款/预算结算/跨天基准）
 // 由 app.js 按功能拆分（第五轮可维护性重构），行为不变。
 
@@ -19,6 +20,8 @@ function runStartupProcessors(){
   processChoreDecay(true);
   // 启动时补结算：上次运行遗留的已结束周期在此结清
   BudgetEngine.reconcileAll();
+  // 周冻结：上次运行跨过的周在这里补冻结（只写「有活动且未冻结」的周）
+  freezeClosedWeeks();
   // 跨天检测基准必须在启动时写入：否则午夜前启动，第一次 tick 只把 null 填成当天
   // 并提前 return，真正的跨天结算会被跳过一次。
   setLastTickDay(dayKey(Date.now()));

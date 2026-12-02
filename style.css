@@ -954,6 +954,9 @@ html.modal-lock{overflow:hidden}
 }
 [data-theme="dark"] .recover-bar{background:#4a3f1e;border-bottom-color:#6b5a2a;color:#e8d89a}
 .recover-bar button{flex-shrink:0}
+/* 存储未持久化的常驻提示：与读档异常区分开，用中性色 */
+.notice-bar{background:var(--surface-2);border-bottom-color:var(--border);color:var(--text-2)}
+[data-theme="dark"] .notice-bar{background:var(--surface-2);border-bottom-color:var(--border);color:var(--text-2)}
 
 /* ===== 事务（GTD 待办） ===== */
 .affair-quick-add{display:flex;gap:8px;margin-bottom:14px}
@@ -1329,4 +1332,33 @@ html.modal-lock{overflow:hidden}
   /* 时间选择器与“新建”文案收紧，保证每步仍是两行且委派下拉可读 */
   .affair-step-time{flex-basis:128px;width:128px}
   .affair-delegate-new-label{display:none}
+}
+
+/* ===== 本周得分（记分卡账单，替代原「周综合对比」位置） ===== */
+.scorecard-panel{margin-bottom:10px}
+.sc-head{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px}
+.sc-card-select{max-width:240px;min-width:0}
+.sc-meta{font-size:11px;color:var(--text-3)}
+.sc-intent{font-size:12px;color:var(--text-2);margin-bottom:6px;line-height:1.6}
+.sc-table{width:100%;border-collapse:collapse;font-size:12px}
+.sc-table th{font-weight:500;color:var(--text-3);text-align:left;padding:4px 6px;border-bottom:1px solid var(--border)}
+.sc-table td{padding:4px 6px;border-bottom:1px solid var(--border)}
+.sc-table td.num{text-align:right;font-variant-numeric:tabular-nums}
+.sc-total{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:8px 6px 4px;border-top:1.5px solid var(--border-2);margin-top:2px}
+.sc-null{color:var(--text-3);font-style:italic}
+.sc-badge{display:inline-block;font-size:10px;padding:1px 5px;border-radius:8px;background:var(--surface-2);color:var(--text-2);border:1px solid var(--border)}
+.sc-note{font-size:11px;color:var(--text-3);line-height:1.6;margin-top:4px}
+.sc-backfill{margin-top:10px;padding-top:8px;border-top:1px dashed var(--border)}
+.sc-backfill-head{font-size:12px;color:var(--text-2);margin-bottom:4px}
+.sc-empty{font-size:12px;color:var(--text-3);padding:8px 0;line-height:1.7}
+.sc-editor-rows{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
+.sc-edit-row{display:grid;grid-template-columns:1.4fr .7fr .9fr .7fr .7fr auto;gap:6px;align-items:center}
+.sc-edit-row select,.sc-edit-row input{width:100%;min-width:0}
+.sc-history{margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.sc-history-head{font-size:12px;color:var(--text-3);width:100%}
+.sc-rev-chip{font-size:11px;padding:2px 6px;border-radius:10px;background:var(--surface-2);color:var(--text-2);border:1px solid var(--border)}
+.sc-rev-chip.current{border-color:var(--text-3);color:var(--text)}
+@media (max-width:520px){
+  .sc-edit-row{grid-template-columns:1.4fr .7fr .9fr .7fr;}
+  .sc-edit-row .btn{grid-column:span 4}
 }

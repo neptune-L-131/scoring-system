@@ -391,19 +391,19 @@ function choreWindowValue(metric,it,w,range){
   return 0;
 }
 // 计数类指标：新增任务/新增领域数量（主体 all/domain）
-function evalCountMetric(it,w){
-  const v=Number(it.value)||0;
+function countMetricValue(it,w){
   const isDomain=(it.targetType==='domain');
   const target=it.target||'';
-  let val;
   if(it.metric==='new_tasks'){
-    if(isDomain)val=state.tasks.filter(t=>t.createdAt&&t.createdAt>=w.start&&t.createdAt<w.end&&getTaskDomainIds(t).indexOf(target)>=0).length;
-    else val=state.tasks.filter(t=>t.createdAt&&t.createdAt>=w.start&&t.createdAt<w.end).length;
-  }else{
-    if(isDomain)val=state.domains.some(d=>d.id===target&&d.createdAt&&d.createdAt>=w.start&&d.createdAt<w.end)?1:0;
-    else val=state.domains.filter(d=>d.createdAt&&d.createdAt>=w.start&&d.createdAt<w.end).length;
+    if(isDomain)return state.tasks.filter(t=>t.createdAt&&t.createdAt>=w.start&&t.createdAt<w.end&&getTaskDomainIds(t).indexOf(target)>=0).length;
+    return state.tasks.filter(t=>t.createdAt&&t.createdAt>=w.start&&t.createdAt<w.end).length;
   }
-  return opSatisfied(val,it.op,v);
+  if(isDomain)return state.domains.some(d=>d.id===target&&d.createdAt&&d.createdAt>=w.start&&d.createdAt<w.end)?1:0;
+  return state.domains.filter(d=>d.createdAt&&d.createdAt>=w.start&&d.createdAt<w.end).length;
+}
+function evalCountMetric(it,w){
+  const v=Number(it.value)||0;
+  return opSatisfied(countMetricValue(it,w),it.op,v);
 }
 // ===== 单实体条件（D1）=====
 // 一次 evalCondition 内只建一次索引；findEntity 是线性扫描，逐叶子调用会退化成 O(n·叶子数)。
@@ -466,17 +466,29 @@ function entityMetricValueFor(kind,metric,e,w,range,ts){
   }
   return NaN;
 }
-function evalEntityItem(it,w,range,ts,ctx){
+// 判定详情：真假 + 当时取到的值 + 取不到的原因。
+// 为什么要有这一层：点态指标事后无法复算，「这条规则为什么触发」只能靠当时留痕；
+// 留痕必须带具体值，否则就退化成一段没有证据的解释文字。
+function cmpDetail(val,op,need,note){
+  const ok=typeof val==='number'&&isFinite(val);
+  const d={pass:opSatisfied(val,op,need),op:op,threshold:need,actual:ok?val:null};
+  if(!ok)d.note=note||'取不到值，比较一律为假';
+  else if(note)d.note=note;
+  return d;
+}
+function evalEntityItemDetail(it,w,range,ts,ctx){
+  const v=Number(it.value)||0;
   const ref=parseEntityTarget(it.target);
-  if(!ref||!isEntityMetricFor(ref.kind,it.metric))return false;
+  if(!ref||!isEntityMetricFor(ref.kind,it.metric)){
+    return{pass:false,op:it.op,threshold:v,actual:null,note:'目标或指标非法，判定为不成立'};
+  }
   const e=entityIndex(ctx)[ref.kind].get(ref.id);
   // 不存在（含转换后原 kind 已无此 id）→ 不成立；归档实体仍在索引里，照常求值。
-  if(!e)return false;
+  if(!e)return{pass:false,op:it.op,threshold:v,actual:null,note:'目标实体不存在，判定为不成立'};
   const val=entityMetricValueFor(ref.kind,it.metric,e,w,range,ts);
-  if(!Number.isFinite(val))return false;
-  return opSatisfied(val,it.op,Number(it.value)||0);
+  return cmpDetail(val,it.op,v);
 }
-function evalCondItem(it,act,ts,ctx){
+function evalCondItemDetail(it,act,ts,ctx){
   const v=Number(it.value)||0;
   const range=validRange(it.range)?it.range:'period';
   // 预算指标：只读当前预算周期上下文（由 BudgetEngine 注入 act.budgetCtx）
@@ -485,39 +497,43 @@ function evalCondItem(it,act,ts,ctx){
     const bc=(act&&act.budgetCtx)||{};
     // 混合币种：跨分类金额不可加总，金额指标 fail-closed（条件不成立）；
     // 笔数是纯计数，不受币种影响。
-    if(bc.mixed===true&&it.metric!=='budget_entry_count')return false;
+    if(bc.mixed===true&&it.metric!=='budget_entry_count'){
+      return{pass:false,op:it.op,threshold:v,actual:null,note:'预算分类跨币种，金额不可加总，判定为不成立'};
+    }
     let val=0;
     if(it.metric==='budget_entry_amount')val=Number(bc.entryAmount)||0;
     else if(it.metric==='budget_period_spent')val=Number(bc.spent)||0;
     else if(it.metric==='budget_period_overspend')val=Number(bc.overspend)||0;
     else if(it.metric==='budget_entry_count')val=Number(bc.entryCount)||0;
-    return opSatisfied(val,it.op,v);
+    return cmpDetail(val,it.op,v);
   }
   const w=range==='total'?{start:0,end:ts+1}:condWindowByRange(range,act,ts,it.days);
   // 单实体条件：目标不存在 / 指标与 kind 不匹配 / 取不到值 一律判不成立（fail-closed）。
-  if((it.targetType||'all')==='entity')return evalEntityItem(it,w,range,ts,ctx);
+  if((it.targetType||'all')==='entity')return evalEntityItemDetail(it,w,range,ts,ctx);
   // 实体专属指标配非实体目标属于非法组合：宁可判不成立，也不套用聚合读法给出 0。
-  if(isEntityOnlyMetric(it.metric))return false;
+  if(isEntityOnlyMetric(it.metric)){
+    return{pass:false,op:it.op,threshold:v,actual:null,note:'该指标只对单实体目标有意义'};
+  }
   // 自定义资产：持有数量是点态值（事件发生时刻即确定），发放/消耗按窗口汇总
-  if(isAssetMetric(it.metric))return opSatisfied(assetMetricValue(it.metric,it,w),it.op,v);
+  if(isAssetMetric(it.metric))return cmpDetail(assetMetricValue(it.metric,it,w),it.op,v);
   // 阶段 3：领域活跃度读活跃度索引（不遍历日志，不受日志截断影响）
   if(it.metric==='domain_activity'){
     const did=(it.targetType==='domain')?(it.target||''):'';
-    if(!did)return false;
+    if(!did)return{pass:false,op:it.op,threshold:v,actual:null,note:'领域活跃度必须指定领域'};
     const days=range==='recent'?Math.max(1,Math.round(Number(it.days)||7)):Math.max(1,dayDiff(w.end,w.start));
-    return opSatisfied(activityCountForDomain(did,days),it.op,v);
+    return cmpDetail(activityCountForDomain(did,days),it.op,v);
   }
   // 阶段 1：点态指标（不活跃天数/超期件数）与项目、杂事指标
-  if(isPointMetric(it.metric))return opSatisfied(pointMetricValue(it.metric,it,ts),it.op,v);
-  if(isAffairMetric(it.metric))return opSatisfied(affairWindowValue(it.metric,it,w,range),it.op,v);
-  if(isChoreMetric(it.metric))return opSatisfied(choreWindowValue(it.metric,it,w,range),it.op,v);
+  if(isPointMetric(it.metric))return cmpDetail(pointMetricValue(it.metric,it,ts),it.op,v);
+  if(isAffairMetric(it.metric))return cmpDetail(affairWindowValue(it.metric,it,w,range),it.op,v);
+  if(isChoreMetric(it.metric))return cmpDetail(choreWindowValue(it.metric,it,w,range),it.op,v);
   // 成果点：全局累计，无主体/新增/聚合概念
   if(it.metric==='achievement'){
     const val=range==='total'?(state.scores.achievement||0):rangeStats(w.start,w.end).achievement;
-    return opSatisfied(val,it.op,v);
+    return cmpDetail(val,it.op,v);
   }
   // 计数类指标：新增任务/新增领域数量
-  if(it.metric==='new_tasks'||it.metric==='new_domains')return evalCountMetric(it,w);
+  if(it.metric==='new_tasks'||it.metric==='new_domains')return cmpDetail(countMetricValue(it,w),it.op,v);
   // 值类指标：主体 × 新增筛选 × 聚合。全局累计总和用累计字段（vitality 含无任务归属的日志），避免遗漏
   const isGlobalAll=(it.targetType||'all')==='all'&&(it.newFilter||'none')==='none'&&it.aggregate!=='any';
   if(isGlobalAll){
@@ -530,18 +546,51 @@ function evalCondItem(it,act,ts,ctx){
       const st=rangeStats(w.start,w.end);
       val=it.metric==='checkins'?st.checkins:it.metric==='progress'?st.progressTotal:st.vitality;
     }
-    return opSatisfied(val,it.op,v);
+    return cmpDetail(val,it.op,v);
   }
   const entities=condLeafEntities(it,w);
-  if(!entities.length)return false;
+  if(!entities.length)return{pass:false,op:it.op,threshold:v,actual:null,note:'没有任何实体命中该主体，判定为不成立'};
   const vals=entities.map(e=>entityMetricValue(it.metric,e,w,range));
-  if(it.aggregate==='any')return vals.some(mv=>opSatisfied(mv,it.op,v));
-  return opSatisfied(vals.reduce((s,x)=>s+x,0),it.op,v);
+  if(it.aggregate==='any'){
+    return{pass:vals.some(mv=>opSatisfied(mv,it.op,v)),op:it.op,threshold:v,actual:null,note:'任一实体满足即可（不求和）'};
+  }
+  return cmpDetail(vals.reduce((s,x)=>s+x,0),it.op,v);
+}
+function evalCondItem(it,act,ts,ctx){
+  return evalCondItemDetail(it,act,ts,ctx).pass;
 }
 function evalCondition(act,ts){
   const c=act.condition||{mode:'all',items:[]};
   const ctx={entityIndex:null};
   return evalTreeNode({group:true,mode:c.mode==='any'?'any':'all',items:c.items||[]},{evalLeaf:function(n){return evalCondItem(n,act,ts,ctx);}});
 }
+// 带详情的求值：同一次遍历里记录每个叶子的真假与取值，供判定留痕使用。
+// 结构与 evalCondition 完全同构（同样不短路），因此 pass 与 evalCondition 逐位一致。
+function evalConditionDetail(act,ts){
+  const c=act.condition||{mode:'all',items:[]};
+  const ctx={entityIndex:null};
+  const leaves=[];
+  function walk(node,path){
+    if(node&&node.group&&Array.isArray(node.items)){
+      if(!node.items.length)return true;
+      const res=node.items.map((n,i)=>walk(n,path.concat(i)));
+      return node.mode==='any'?res.some(Boolean):res.every(Boolean);
+    }
+    const d=evalCondItemDetail(node,act,ts,ctx);
+    const leaf={
+      metric:String(node&&node.metric||''),
+      op:d.op,threshold:d.threshold,actual:d.actual,pass:d.pass,
+      targetType:(node&&node.targetType)||'all',
+    };
+    if(d.note)leaf.note=d.note;
+    if(node&&node.target)leaf.target=String(node.target);
+    if(node&&node.range)leaf.range=String(node.range);
+    if(node&&node.days!==undefined&&node.days!==null)leaf.days=Number(node.days)||0;
+    leaves.push(leaf);
+    return d.pass;
+  }
+  const pass=walk({group:true,mode:c.mode==='any'?'any':'all',items:c.items||[]},[]);
+  return{pass:pass,mode:c.mode==='any'?'any':'all',leaves:leaves};
+}
 
-export { weekScore, evalCondition, logDomainsOf, logMatchesTarget, taskMatchesTarget, domainMatchesTarget, eachStatsBucket, rangeStats, taskMetricValue, domainMetricValue, condLeafEntities, entityMetricValue, affairActive, pointMetricValue, sumLogsInWindow, countLogsInWindow, logAffairDomain, affairWindowValue, choreWindowValue, evalCountMetric, evalCondItem, assetMetricValue, assetMovementInWindow, registerPointMetricProvider };
+export { weekScore, evalCondition, evalConditionDetail, evalCondItemDetail, logDomainsOf, logMatchesTarget, taskMatchesTarget, domainMatchesTarget, eachStatsBucket, rangeStats, taskMetricValue, domainMetricValue, condLeafEntities, entityMetricValue, affairActive, pointMetricValue, sumLogsInWindow, countLogsInWindow, logAffairDomain, affairWindowValue, choreWindowValue, evalCountMetric, evalCondItem, assetMetricValue, assetMovementInWindow, registerPointMetricProvider };

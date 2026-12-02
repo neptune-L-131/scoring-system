@@ -359,3 +359,44 @@ describe('资产定义删除撤销', () => {
     expect(parsed.assetDeleteUndo[0].id).toBe('u1');
   });
 });
+
+describe('停用 vs 归档：恢复后的状态告知', () => {
+  function lastToast() {
+    const wrap = document.getElementById('toastWrap');
+    return wrap.children.length ? wrap.children[wrap.children.length - 1].textContent : '';
+  }
+  function clearToasts() {
+    document.getElementById('toastWrap').children.length = 0;
+  }
+
+  beforeEach(() => seed());
+
+  it('停用后再归档，恢复时明确告知仍为停用状态', () => {
+    expect(api.toggleAssetEnabled('star').ok).toBe(true);
+    expect(api.archiveAssetDef('star').ok).toBe(true);
+    clearToasts();
+    const r = api.unarchiveAssetDef('star');
+    expect(r.ok).toBe(true);
+    expect(lastToast()).toContain('仍为停用状态');
+    const def = api.getState().assetDefs.find(d => d.id === 'star');
+    expect(def.archived).toBe(false);
+    expect(def.enabled).toBe(false);
+  });
+
+  it('启用中的资产恢复时保持普通恢复文案', () => {
+    expect(api.archiveAssetDef('star').ok).toBe(true);
+    clearToasts();
+    const r = api.unarchiveAssetDef('star');
+    expect(r.ok).toBe(true);
+    expect(r.message).not.toContain('停用');
+    expect(lastToast()).not.toContain('停用');
+  });
+
+  it('已归档资产点启用被拒绝，并提示先恢复归档', () => {
+    expect(api.archiveAssetDef('star').ok).toBe(true);
+    const r = api.toggleAssetEnabled('star');
+    expect(r.ok).toBe(false);
+    expect(r.code).toBe('ASSET_ARCHIVED');
+    expect(r.message).toContain('请先恢复归档');
+  });
+});

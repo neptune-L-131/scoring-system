@@ -10,6 +10,7 @@ import { processDailyTaskDebts, processLoansWithDecayReserve } from './debt.js';
 import { save, scheduleRender } from './persist.js';
 import { processChoreDecay } from './chore-core.js';
 import { state } from './state.js';
+import { freezeClosedWeeks } from './score.js';
 // entities.js —— 阶段 1 指标与结构操作（不活跃归档）
 // 由 app.js 按功能拆分（第五轮可维护性重构），行为不变。
 
@@ -111,6 +112,8 @@ function schedulerTick(){
   processChoreDecay(true);
   // 预算结算兜底：周期结束后惰性结算（记一笔/购买/打开预算页之外的最后防线）
   BudgetEngine.reconcileAll();
+  // 周冻结：把「已结束且有活动但尚未冻结」的周按当时公式钉住；已冻结的周永不覆盖
+  freezeClosedWeeks();
   save();
   scheduleRender();
 }

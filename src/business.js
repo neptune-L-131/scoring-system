@@ -1,5 +1,5 @@
 import { noteCheckinActivity } from './gate.js';
-import { budgetOf, budgetRefOf, commitActionBudget, openBudgetAmountDialog, rememberBudgetDraft, resolveActionBudget } from './budget-binding.js';
+import { budgetOf, budgetRefOf, commitActionBudget, openBudgetAmountDialog, rememberBudgetDraft, resolveActionBudget, unhandledOverspendNote } from './budget-binding.js';
 import { runCommand } from './command.js';
 import { Ledger } from './ledger.js';
 import { processDailyTaskDebts, processLoansWithDecayReserve } from './debt.js';
@@ -81,6 +81,8 @@ function checkIn(taskId,stageIdx,resolved){
   if(c.newStreak>1)toastMsg+=' (连胜'+c.newStreak+'天)';
   if(c.broken)toastMsg+=' (连胜中断)';
   if(cost>0)toastMsg+=' (-'+fmt(cost)+' 活力)';
+  // 只在“超支且本笔无任何惩罚”时追加短后缀，正常提示不变长
+  toastMsg+=unhandledOverspendNote(plan);
 
   // 命令层统一开事务、落盘、渲染与提示；这里只负责状态与账务写入
   return runCommand({

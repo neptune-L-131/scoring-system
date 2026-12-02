@@ -16,7 +16,7 @@
 // tests/sw-assets.test.js 会校验：清单与仓库实际文件一致、VERSION 与缓存名一致。
 'use strict';
 
-const VERSION = '2026-11-24.2';
+const VERSION = '2026-12-02.16';
 const CACHE = 'score-sys-' + VERSION;
 
 // 整版清单（相对 sw.js 所在目录）
@@ -68,6 +68,10 @@ const PRECACHE = [
   './src/view-primitives.js',
   './src/view-models.js',
   './src/render-targets.js',
+  './src/affair-core.js',
+  './src/affair-panel.js',
+  './src/affair-modal.js',
+  './src/affair-axes.js',
   './src/render-work.js',
   './src/chore-render.js',
   './src/stage-bars.js',
@@ -86,6 +90,13 @@ const PRECACHE = [
   './src/undo.js',
   './src/modals.js',
   './src/data.js',
+  './src/trace.js',
+  './src/score.js',
+  './src/score-panel.js',
+  './src/ai-common.js',
+  './src/ai-view.js',
+  './src/ai-entities.js',
+  './src/ai-why.js',
   './src/pwa.js',
   './src/debug.js',
   './src/startup.js',

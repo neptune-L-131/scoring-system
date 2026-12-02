@@ -257,7 +257,7 @@ function devAuditLogWrites(){
   // 源码级回潮检查：http(s) 下取样全部模块源码，确认日志数组直写次数没有超过 Ledger 内部与全量重置的既有额度
   // 连带改动：原来是 fetch('app.js') 读单文件，拆分后改为读取 src/ 下各模块并拼接。
   if(location.protocol==='http:'||location.protocol==='https:'){
-    const files=['state.js','theme.js','normalize.js','persist.js','utils.js','stats.js','ledger.js','gate.js','budget.js','conditions.js','entities.js','business.js','library.js','shell.js','render-work.js','render-bank.js','render-shop.js','render-budget.js','cycle.js','cond-ui.js','ui-events.js','undo.js','modals.js','data.js','pwa.js','debug.js','startup.js'];
+    const files=['state.js','theme.js','normalize.js','persist.js','utils.js','stats.js','ledger.js','gate.js','budget.js','conditions.js','entities.js','business.js','library.js','shell.js','affair-core.js','affair-panel.js','affair-modal.js','affair-axes.js','render-work.js','render-bank.js','render-shop.js','render-budget.js','cycle.js','cond-ui.js','ui-events.js','undo.js','modals.js','data.js','pwa.js','debug.js','startup.js'];
     Promise.all(files.map(function(f){
       return fetch('src/'+f).then(function(r){return r.ok?r.text():'';}).catch(function(){return '';});
     })).then(function(parts){

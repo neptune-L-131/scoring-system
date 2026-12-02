@@ -444,7 +444,7 @@ function validateGateCondition(cond){
         if(!n.target||!state.achievements.some(function(a){return a.id===n.target;}))return '请为「里程碑已解锁」选择里程碑';
       }else if(n.metric==='budget_remaining'){
         const c=n.target?BudgetEngine.category(n.target):null;
-        if(!c||c.archived)return '请为「预算剩余」选择有效的预算分类';
+        if(!c)return '请为「预算剩余」选择有效的预算分类';
       }else if(n.metric==='domain_activity'){
         if(!n.target||!state.domains.some(function(d){return d.id===n.target;}))return '请为「领域活跃次数」选择领域';
       }
@@ -631,7 +631,7 @@ function fillProdBudgetSelect(selected){
   if(!sel)return;
   const cats=BudgetEngine.categories();
   sel.innerHTML='<option value="">不绑定现实预算</option>'+cats.map(function(c){
-    return '<option value="'+escAttr(c.id)+'"'+(c.id===selected?' selected':'')+'>'+esc(c.name)+(c.enabled?'':'（已停用）')+(c.archived?'（已归档）':'')+'</option>';
+    return '<option value="'+escAttr(c.id)+'"'+(c.id===selected?' selected':'')+'>'+esc(c.name)+(c.enabled?'':'（已停用）')+'</option>';
   }).join('');
   if(selected&&cats.some(function(c){return c.id===selected;}))sel.value=selected;
   else sel.value='';
@@ -690,7 +690,7 @@ function handleProdSave(){
   const budCatId=hasAssetPrice?'':(budSel?budSel.value:'');
   if(budCatId){
     const budCat=BudgetEngine.category(budCatId);
-    if(!budCat||!budCat.enabled||budCat.archived){toast('绑定的预算分类不可用，请重新选择','err');return}
+    if(!budCat||!budCat.enabled){toast('绑定的预算分类不可用，请重新选择','err');return}
     const budAmt=parseFloat(document.getElementById('prodBudgetAmount').value);
     if(isNaN(budAmt)||budAmt<=0){toast('绑定预算后，现实金额需大于 0','err');return}
     budget={categoryId:budCatId,amount:round4(budAmt)};

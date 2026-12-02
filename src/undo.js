@@ -132,7 +132,12 @@ const UNDO_ADAPTERS={
         // 执行已撤回：同周期内退回一次限购额度（跨周期撤销不改当前周期计数）
         const ep=state.products.find(function(x){return x&&x.id===execLog.prodId;});
         const ecfg=ep?normalizeProductExec(ep.exec):null;
-        if(ep&&ecfg)releaseExecBuy(state.ext&&state.ext.execBuys,ep.id,ecfg,execLog.time);
+        // 限购周期沿用它所属流的锚点；流水里记了 execFlowId，即使流的其它字段变了也能找回原周期口径
+        const eflow=execLog.execFlowId
+          ?((state.flows||[]).find(function(f){return f&&f.id===execLog.execFlowId;})||null)
+          :null;
+        const eanchor=(eflow&&eflow.trigger&&eflow.trigger.anchor)||1;
+        if(ep&&ecfg)releaseExecBuy(state.ext&&state.ext.execBuys,ep.id,ecfg,execLog.time,eanchor);
       }
       // 现实预算只联动货币腿；资产定价商品本就不会产生预算账目
       orderLogs.filter(function(l){return l.src==='purchase'&&l.st!=='card';}).forEach(function(cl){
@@ -256,8 +261,20 @@ const UNDO_ADAPTERS={
     toast('已撤销还款，贷款已恢复');
   }},
   'manual-adjust':{reverse:function(log){
-    // 撤销手动修正：反向应用调整值
-    Ledger.post({op:'grant',account:log.st,delta:-log.amt,visible:false,reason:{src:'undo-manual-adjust'}});
+    // 撤销手动修正：按流水记录的目标前值还原，而不是简单减 delta。
+    // 资产余额（st:'card'）必须回到调整前余额；定义已删除时 fail-closed，避免产生孤儿余额键。
+    if(log.st==='card'){
+      const cardId=String(log.card||'');
+      const def=(state.assetDefs||[]).find(function(d){return d&&d.id===cardId;});
+      if(!def)undoAbort('ASSET_ADJUST_ASSET_MISSING','资产已删除，无法撤销这次调整');
+    }
+    const account=log.st==='card'?('card:'+String(log.card||'')):log.st;
+    const hasBefore=log.before!==null&&log.before!==undefined&&isFinite(Number(log.before));
+    if(hasBefore){
+      Ledger.post({op:'adjust',account:account,target:Number(log.before),visible:false,reason:{src:'undo-manual-adjust'}});
+    }else{
+      Ledger.post({op:'grant',account:account,delta:-log.amt,visible:false,reason:{src:'undo-manual-adjust'}});
+    }
     Ledger.removeLogs(l=>l.id!==log.id);
     toast('已撤销余额修正');
   }},

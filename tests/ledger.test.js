@@ -346,20 +346,22 @@ describe('资产身份兜底：单一写入口从 card:<id> 补 card 字段', ()
 });
 
 describe('Ledger.liability：负债生命周期', () => {
-  it('open / mutate / close 都留在审计里', () => {
+  it('open 建负债 / mutate 改本金 / close 移出负债表', () => {
     api.resetState();
-    let id = '';
+    let opened = null;
+    let amountAfterOpen = 0;
+    let mutated = null;
+    let closed = false;
     run(() => {
-      const loan = api.Ledger.liability.open({ amount: 100, debtRate: 10, currency: 'vitality', reason: { src: 'loan' } });
-      id = loan.id;
-      api.Ledger.liability.mutate(id, 120, { src: 'loan-interest' });
-      expect(api.Ledger.liability.close(id, { src: 'loan-repay' })).toBe(true);
+      opened = api.Ledger.liability.open({ amount: 100, debtRate: 10, currency: 'vitality', reason: { src: 'loan' } });
+      amountAfterOpen = opened.amount;
+      mutated = api.Ledger.liability.mutate(opened.id, 120, { src: 'loan-interest' });
+      closed = api.Ledger.liability.close(opened.id, { src: 'loan-repay' });
     });
     const s = api.getState();
+    expect(amountAfterOpen).toBe(100);
+    expect(mutated.amount).toBe(120);
+    expect(closed).toBe(true);
     expect(s.loans).toHaveLength(0);
-    const ops = s.ext.audit.map(a => a.op);
-    expect(ops).toEqual(expect.arrayContaining(['liability-open', 'liability-mutate', 'liability-close']));
-    const mutate = s.ext.audit.find(a => a.op === 'liability-mutate');
-    expect(mutate).toMatchObject({ before: 100, after: 120, delta: 20 });
   });
 });

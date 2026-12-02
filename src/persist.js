@@ -1,5 +1,5 @@
-import { KEY } from './constants.js';
-import { _persistBlocked } from './persist-state.js';
+import { INSTALLED_KEY, KEY, PREV_KEY } from './constants.js';
+import { persistBlocked } from './persist-state.js';
 import { render } from './render.js';
 import { state } from './state.js';
 import { toast } from './toast.js';
@@ -67,6 +67,11 @@ function idbDelete(key){
   });
 }
 
+// 「这个站点用过」标记：只在真正落盘成功后写入。
+// 主键为空但标记存在 → 存档丢失（浏览器清理），不能当成新用户重新开张。
+function markInstalled(){try{localStorage.setItem(INSTALLED_KEY,'1');}catch(e){}}
+function wasInstalled(){try{return localStorage.getItem(INSTALLED_KEY)==='1';}catch(e){return false;}}
+
 // ===== 持久化调度：合并写盘（200ms 尾随防抖）+ 强制 flush =====
 // _saveChain 保持不变：所有写入仍串行；区别只在于「何时序列化/入链」。
 let _saveChain=Promise.resolve();
@@ -75,15 +80,24 @@ const Persist=(function(){
   let timer=null;
   let pending=false;
   function serialize(){return JSON.stringify(state);}
+  // 写新值之前先把旧值挪到 KEY+'_prev'：任何一次坏写入都能退回上一版。
+  // 快照失败不阻塞主写入（主写入失败会自己提示）。
+  function snapshotPrev(){
+    return idbGet(KEY).then(function(prev){
+      if(prev===undefined||prev===null||prev==='')return;
+      return idbPut(PREV_KEY,prev);
+    }).catch(function(){});
+  }
   function flush(){
     if(timer){clearTimeout(timer);timer=null;}
     if(!pending)return _saveChain;
     pending=false;
-    // 读档未成功期间禁止落盘：否则空默认库会覆盖真实存档
-    if(_persistBlocked)return _saveChain;
+    // 读档不干净期间禁止落盘：否则空默认库会覆盖真实存档
+    if(persistBlocked())return _saveChain;
     let json;
     try{json=serialize();}catch(e){console.warn('serialize failed',e);return _saveChain;}
-    _saveChain=_saveChain.then(function(){return idbPut(KEY,json);})
+    _saveChain=_saveChain.then(function(){return snapshotPrev().then(function(){return idbPut(KEY,json);});})
+      .then(function(){markInstalled();})
       .catch(function(e){
         console.warn('IndexedDB save failed',e);
         // 写失败必须有用户可见路径（配额/权限/存储被禁用），10 秒内只提示一次
@@ -100,7 +114,8 @@ const Persist=(function(){
   }
   return {schedule:schedule,flush:flush,serialize:serialize,delay:SAVE_DELAY,isPending:function(){return pending;}};
 })();
-function save(){if(_persistBlocked)return;Persist.schedule();}
+// 写盘门闩：读档不干净（损坏 / 丢失 / 超时 / 高版本）时一律拒绝排程
+function save(){if(persistBlocked())return;Persist.schedule();}
 export function initPersistHooks(){try{
   document.addEventListener('visibilitychange',function(){if(document.hidden)Persist.flush();});
   window.addEventListener('pagehide',function(){Persist.flush();});
@@ -116,4 +131,4 @@ function scheduleRender(){
 
 let _saveErrAt=0;
 
-export { IDB_NAME, IDB_VERSION, IDB_STORE, _idbPromise, openIDB, withTimeout, idbGet, idbPut, idbDelete, _saveChain, Persist, save, commit, _renderRAF, scheduleRender, _saveErrAt };
+export { IDB_NAME, IDB_VERSION, IDB_STORE, _idbPromise, openIDB, withTimeout, idbGet, idbPut, idbDelete, _saveChain, Persist, save, commit, _renderRAF, scheduleRender, _saveErrAt, markInstalled, wasInstalled };

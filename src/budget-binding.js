@@ -70,7 +70,6 @@ export function resolveActionBudget(entity,opts){
   if(!bind)return{status:'none'};
   const cat=BudgetEngine.category(bind.categoryId);
   if(!cat)return{status:'skip',reason:'预算分类已删除，本次未记现实账'};
-  if(cat.archived)return{status:'skip',reason:'预算分类已归档，本次未记现实账'};
   if(cat.enabled===false)return{status:'skip',reason:'预算分类已停用，本次未记现实账'};
   let amount=opts.amount;
   if(amount===undefined||amount===null){
@@ -97,6 +96,21 @@ export function resolveActionBudget(entity,opts){
     return{status:'skip',reason:'预算记账失败，本次未记现实账'};
   }
   return{status:'ok',plan:plan,bind:bind,cat:cat,amount:amount};
+}
+// 「超支但没有任何惩罚处置」的统一口径：只看本笔计划，不看已罚水位（水位会被无条件抬升）
+export function unhandledOverspend(plan){
+  if(!plan||!plan.ok)return false;
+  if(!(Number(plan.overspendAfter)>0))return false;
+  return !(plan.effects||[]).some(function(e){return e.kind==='penalty';});
+}
+// 自动记账成功提示的短后缀：只在“未处置超支”时非空，避免给正常提示加长
+export function unhandledOverspendNote(plan){
+  if(!unhandledOverspend(plan))return '';
+  return '（本期已超支 '+money(plan.overspendAfter,currencyOf(plan.cat))+'，未处置）';
+}
+// 分类是否配了可用的惩罚规则：用来区分「配了但本笔没触发」与「压根没配」
+export function hasEnabledPenaltyRule(cat){
+  return ((cat&&cat.rules)||[]).some(function(r){return r&&r.kind==='penalty'&&r.enabled;});
 }
 export function budgetRefOf(entry,plan,extra){
   if(!entry)return null;
@@ -150,7 +164,7 @@ export function budgetBindingHTML(prefix,entity){
   const cats=BudgetEngine.categories();
   let opts='<option value="">不绑定</option>';
   cats.forEach(function(c){
-    const label=esc(c.name)+(c.archived?'（已归档）':(c.enabled===false?'（已停用）':''));
+    const label=esc(c.name)+(c.enabled===false?'（已停用）':'');
     opts+='<option value="'+esc(c.id)+'"'+(bind&&bind.categoryId===c.id?' selected':'')+'>'+label+'</option>';
   });
   if(bind&&bind.stale&&!cats.some(function(c){return c.id===bind.categoryId;})){
@@ -243,7 +257,7 @@ export function budgetBadgeHTML(entity){
   if(!b)return '';
   const cat=BudgetEngine.category(b.categoryId);
   const name=cat?cat.name:'预算分类已失效';
-  const stale=!cat||b.stale||!!cat.archived||cat.enabled===false;
+  const stale=!cat||b.stale||cat.enabled===false;
   // 分类已删除/失效时不显示币种符号，避免把未知币种误标成 ¥
   const amt=b.mode==='prompt'?'待填':stale?('?'+fmt(b.amount)):money(b.amount,currencyOf(cat));
   // 退回徽标带方向前缀；支出徽标保持今天的形式，减少无谓的视觉差异
@@ -306,6 +320,13 @@ function renderAmountPreview(){
   if(pen.length)html+=' · 预计惩罚 <b class="neg">'+pen.map(function(e){return fmt(e.amount);}).join(' + ')+'</b>';
   const fb=pv.effects.filter(function(e){return e.kind==='feedback';});
   if(fb.length)html+=' · 反哺 <b class="pos">'+fb.map(function(e){return fmt(e.amount);}).join(' + ')+'</b>';
+  // 超支但没有本笔惩罚：这是唯一一处完全不提超支的预览，必须显式说明后果
+  if(!pen.length&&pv.overspendAfter>0){
+    const over='<b class="neg">本笔后超支 '+money(pv.overspendAfter,cur)+'</b>';
+    html+=hasEnabledPenaltyRule(pv.cat)
+      ?' · '+over+'，本笔未触发已配置的惩罚'
+      :' · '+over+'，该分类未配置超支惩罚，本次不扣分';
+  }
   if(pv.insufficient)html+=' · <span class="neg">虚拟余额将转负</span>';
   box.innerHTML=html;
 }

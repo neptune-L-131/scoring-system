@@ -13,6 +13,11 @@
   <button class="btn btn-sm" onclick="attemptRecovery()">尝试恢复</button>
 </div>
 
+<div class="recover-bar notice-bar" id="persistNotice" style="display:none">
+  <span>本地存储未被浏览器持久化：长期不打开可能被自动清理。建议定期「导出」一份备份。</span>
+  <button class="btn btn-sm" onclick="dismissPersistNotice()">关闭</button>
+</div>
+
 <div class="app-top">
 <div class="app-header">
   <div>
@@ -23,6 +28,7 @@
     <button class="hbtn" id="themeToggle" onclick="toggleTheme()">🌙</button>
     <button class="hbtn" id="installBtn" onclick="installApp()">下载至桌面</button>
     <button class="hbtn" onclick="exportData()">导出</button>
+    <button class="hbtn" onclick="exportAIBrief()" title="导出供 AI 阅读的 L0 摘要">AI 摘要</button>
     <button class="hbtn" onclick="document.getElementById('importFile').click()">导入</button>
     <input type="file" id="importFile" accept=".json" hidden onchange="importData(event)">
   </div>
@@ -193,17 +199,10 @@
     <svg class="chart-svg" id="flowChart" viewBox="0 0 700 180" preserveAspectRatio="none"></svg>
   </div>
 
-  <div class="chart-box">
-    <div class="ch-head">
-      <div class="ch-title">周综合对比</div>
-      <div class="ch-legend">
-        <span class="lg-p">总体分数</span>
-        <span class="lg-v">投资率(%)</span>
-      </div>
-      <div class="wc-summary" id="weekCompareSummary"></div>
-    </div>
-    <svg class="chart-svg" id="weekCompareChart" viewBox="0 0 700 220" preserveAspectRatio="none"></svg>
+  <div class="sec-head sec-head-major" style="margin-top:8px">
+    <div class="sec-title">本周得分</div>
   </div>
+  <div id="scorecardPanel" class="scorecard-panel"></div>
   <div class="chart-tooltip" id="chartTooltip" style="display:none"></div>
 
   <div class="sec-head"><div class="sec-title">流水记录</div><div class="sec-head-tools"><button class="btn btn-sm" onclick="manualAdjustBalance()">手动修正余额</button><button class="btn btn-sm btn-danger" onclick="openModal('clearDataModal')">清除</button><div class="sec-meta" id="logMeta"></div></div></div>
@@ -783,6 +782,58 @@
     <div class="modal-foot">
       <button class="btn" onclick="requestModalClose('assetModal')">取消</button>
       <button class="btn btn-primary" id="assetSaveBtn">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== Scorecard Modal（记分卡编辑） ===== -->
+<div class="modal-bg" id="scorecardModal">
+  <div class="modal">
+    <h2 id="scorecardModalTitle">编辑记分卡</h2>
+    <div class="fg">
+      <label>名称 <span class="h">最多 40 字；同一张卡的旧版本会永久保留</span></label>
+      <input type="text" id="scorecardName" maxlength="40" autocomplete="off">
+    </div>
+    <div class="fg">
+      <label>这一版在测什么 <span class="h">写一句话，会常驻显示在账单上方</span></label>
+      <input type="text" id="scorecardIntent" maxlength="200" autocomplete="off">
+    </div>
+    <div class="fg">
+      <label>指标行 <span class="h">一行 = 指标 × 权重；权重不能为 0，范围 -100~100；最多 12 行</span></label>
+      <div id="scorecardRows" class="sc-editor-rows"></div>
+      <button class="btn btn-sm" type="button" onclick="scorecardAddRow()">+ 加一行</button>
+    </div>
+    <div class="fg">
+      <label>整卡上下限 <span class="h">可选；留空表示不限制总分</span></label>
+      <div class="cfg-inline">
+        <span>最低</span><input type="number" id="scorecardCapMin" step="0.01" placeholder="不限">
+        <span>最高</span><input type="number" id="scorecardCapMax" step="0.01" placeholder="不限">
+      </div>
+    </div>
+    <div class="asset-form-hint" id="scorecardFormHint"></div>
+    <div id="scorecardHistory" class="sc-history"></div>
+    <div class="modal-foot">
+      <button class="btn" onclick="requestModalClose('scorecardModal')">取消</button>
+      <button class="btn btn-primary" onclick="saveScorecard()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== Asset Adjust Modal（手动调整资产余额） ===== -->
+<div class="modal-bg" id="assetAdjustModal">
+  <div class="modal">
+    <h2 id="assetAdjustTitle">调整余额</h2>
+    <input type="hidden" id="assetAdjustAssetId">
+    <div class="asset-note-line" id="assetAdjustCurrent"></div>
+    <div class="fg">
+      <label>目标余额 <span class="h">不小于 0 的整数；调整为 0 后即可停用 / 归档 / 删除</span></label>
+      <input type="number" id="assetAdjustTarget" min="0" step="1" value="0" autocomplete="off">
+    </div>
+    <div class="asset-note-line">调整会写一条可见流水，可在「流水记录」里撤销；目标余额不能超过资产上限，需要更高上限请先编辑资产定义。</div>
+    <div class="asset-form-hint" id="assetAdjustHint"></div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('assetAdjustModal')">取消</button>
+      <button class="btn btn-primary" onclick="confirmAssetAdjust()">调整</button>
     </div>
   </div>
 </div>

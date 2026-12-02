@@ -40,11 +40,9 @@ describe('analyze：只读判定', () => {
     expect(api.BudgetEngine.preview('bc1', 0, ts)).toMatchObject({ ok: false, code: 'BUDGET_INVALID_AMOUNT' });
   });
 
-  it('停用/归档分类拒绝记账', () => {
+  it('停用分类拒绝记账', () => {
     seed({ enabled: false });
     expect(api.BudgetEngine.preview('bc1', 10, at(2024, 3, 6))).toMatchObject({ code: 'BUDGET_CATEGORY_DISABLED' });
-    seed({ archived: true });
-    expect(api.BudgetEngine.preview('bc1', 10, at(2024, 3, 6))).toMatchObject({ code: 'BUDGET_CATEGORY_ARCHIVED' });
   });
 
   it('analyze 不修改状态（preview 与真实入账共用同一份计算）', () => {
@@ -493,6 +491,42 @@ describe('币种基座（M1）', () => {
     });
     const mixed = api.BudgetEngine.activityContext(ts);
     expect(mixed).toMatchObject({ currency: null, mixed: true, spent: 30, entryCount: 1, entryAmount: 30 });
+  });
+});
+
+describe('预算分类 / 领域的 archived 死字段', () => {
+  function rawState(withArchived) {
+    const cat = { id: 'bc1', name: '餐饮', cycle: 'week', anchor: 1, limit: 100, defaultProgressDomainId: 'd_default' };
+    const dom = { id: 'd_default', name: '默认' };
+    if (withArchived) {
+      cat.archived = true;
+      dom.archived = true;
+    }
+    return { schema: { v: 1 }, domains: [dom], ext: { budgets: { categories: [cat] } } };
+  }
+
+  it('parseState 读入时丢弃 budgetCats[].archived 与 domains[].archived', () => {
+    const s = api.parseState(JSON.stringify(rawState(true)));
+    expect('archived' in s.domains[0]).toBe(false);
+    expect('archived' in s.ext.budgets.categories[0]).toBe(false);
+  });
+
+  it('带 archived 的旧存档与不带时，分类卡片与领域下拉逐字一致', () => {
+    const ts = at(2024, 3, 6);
+    const withArchived = api.parseState(JSON.stringify(rawState(true)));
+    api.setState(withArchived);
+    const cardA = api.budgetCatCardHTML(withArchived.ext.budgets.categories[0], ts);
+    api.fillBudgetDomainSelect('');
+    const domainA = globalThis.document.getElementById('budgetCatDefaultDomain').innerHTML;
+
+    const without = api.parseState(JSON.stringify(rawState(false)));
+    api.setState(without);
+    const cardB = api.budgetCatCardHTML(without.ext.budgets.categories[0], ts);
+    api.fillBudgetDomainSelect('');
+    const domainB = globalThis.document.getElementById('budgetCatDefaultDomain').innerHTML;
+
+    expect(cardA).toBe(cardB);
+    expect(domainA).toBe(domainB);
   });
 });
 

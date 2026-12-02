@@ -8,6 +8,7 @@ import { ASSET_VERSION } from './constants.js';
 import { runCommand } from './command.js';
 import { openModal, closeModal } from './modal-host.js';
 import { markModalClean, rejectFields } from './form-contract.js';
+import { Ledger } from './ledger.js';
 import { isValidAssetId } from './normalize.js';
 import { save } from './persist.js';
 import { assetLogMeta, clone, esc, escAttr, fmt, now, uid } from './pure.js';
@@ -212,7 +213,8 @@ function assetRowHTML(def) {
       + (enabled ? '停用' : '启用') + '</button>'
       + '<button class="btn btn-sm" onclick="archiveAssetDef(\'' + attrId(id) + '\')">归档</button>';
   }
-  ops += '<button class="btn btn-sm btn-danger" onclick="delAssetDef(\'' + attrId(id) + '\')">删除</button>'
+  ops += '<button class="btn btn-sm" onclick="openAssetAdjustModal(\'' + attrId(id) + '\')">调整余额</button>'
+    + '<button class="btn btn-sm btn-danger" onclick="delAssetDef(\'' + attrId(id) + '\')">删除</button>'
     + '</div>';
 
   let stateNote = '';
@@ -412,7 +414,7 @@ function toggleAssetEnabled(assetId) {
     return r;
   }
   if (def.archived) {
-    const r = fail('ASSET_ARCHIVED', '「' + def.name + '」已归档，请先恢复再修改启用状态');
+    const r = fail('ASSET_ARCHIVED', '「' + def.name + '」已归档，请先恢复归档后再修改启用状态');
     toast(r.message, 'err');
     return r;
   }
@@ -489,7 +491,7 @@ function unarchiveAssetDef(assetId) {
   def.updatedAt = now();
   save();
   render();
-  const message = '已恢复「' + def.name + '」' + (def.enabled === false ? '，当前仍为停用状态，可点击启用' : '');
+  const message = '已恢复「' + def.name + '」' + (def.enabled === false ? '，该资产当前仍为停用状态，需要启用后才能发放/消耗' : '');
   toast(message, def.enabled === false ? 'warn' : undefined);
   return { ok: true, message: message };
 }
@@ -629,10 +631,110 @@ function delAssetDef(assetId) {
   });
 }
 
+// ===== 手动调整资产余额 =====
+// 用于纠正发/扣记录造成的余额偏差：只改余额，不动资产周期计量（assetMeters）。
+// 目标余额 0 是合法值；负数拒绝；超过余额上限只提示、不拦截（手动纠错优先）。
+function parseAssetAdjustTarget(raw) {
+  const s = String(raw === null || raw === undefined ? '' : raw).trim();
+  if (!s) return fail('ASSET_ADJUST_TARGET_REQUIRED', '请输入目标余额');
+  const n = Number(s);
+  if (!isFinite(n)) return fail('ASSET_ADJUST_TARGET_INVALID', '请输入有效数字');
+  if (n < 0) return fail('ASSET_ADJUST_NEGATIVE', '目标余额不能为负数');
+  if (!Number.isInteger(n)) return fail('ASSET_ADJUST_TARGET_INVALID', '目标余额需为不小于 0 的整数');
+  return { ok: true, value: n };
+}
+
+function setAdjustHint(msg) {
+  const el = document.getElementById('assetAdjustHint');
+  if (el) el.textContent = msg || '';
+}
+
+function openAssetAdjustModal(assetId) {
+  const def = assetDefOf(assetId);
+  if (!def) return fail('ASSET_NOT_FOUND', '资产定义不存在或已被删除');
+  const balance = balanceOf(def.id);
+  const maxBal = (def.maxBalance === null || def.maxBalance === undefined) ? '不限' : fmt(def.maxBalance);
+  const title = document.getElementById('assetAdjustTitle');
+  if (title) title.textContent = '调整「' + def.name + '」余额';
+  setFieldValue('assetAdjustAssetId', def.id);
+  const cur = document.getElementById('assetAdjustCurrent');
+  if (cur) cur.textContent = '当前余额：' + fmt(balance) + ' ' + String(def.unit || '张') + ' · 余额上限 ' + maxBal;
+  setFieldValue('assetAdjustTarget', 0);
+  setAdjustHint('');
+  openModal('assetAdjustModal');
+  return { ok: true, id: def.id, balance: balance };
+}
+
+function adjustAssetBalance(assetId, rawTarget) {
+  const def = assetDefOf(assetId);
+  if (!def) {
+    const r = fail('ASSET_NOT_FOUND', '资产定义不存在或已被删除');
+    toast(r.message, 'err');
+    return r;
+  }
+  const before = balanceOf(def.id);
+  const parsed = parseAssetAdjustTarget(rawTarget);
+  if (!parsed.ok) {
+    setAdjustHint(parsed.message);
+    toast(parsed.message, 'err');
+    return parsed;
+  }
+  const target = parsed.value;
+  const max = (def.maxBalance === null || def.maxBalance === undefined) ? null : Number(def.maxBalance);
+  if (max !== null && target > max) {
+    const message = '目标余额 ' + fmt(target) + ' 超过上限 ' + fmt(max) + '，请先提高上限';
+    setAdjustHint(message);
+    toast(message, 'err');
+    return fail('ASSET_ADJUST_OVER_CAP', message, { target: target, max: max });
+  }
+  if (target === before) {
+    const message = '余额未变化，未产生流水';
+    setAdjustHint(message);
+    closeModal('assetAdjustModal');
+    toast(message, 'warn');
+    return { ok: true, changed: false, code: 'ASSET_ADJUST_NO_CHANGE', message: message, before: before, after: before };
+  }
+  const message = '已调整「' + def.name + '」余额：' + fmt(before) + ' → ' + fmt(target);
+  const r = runCommand({
+    label: 'asset-adjust',
+    failText: '调整失败，未写入任何数据',
+    toast: message,
+    run: function () {
+      return Ledger.adjust('card:' + def.id, target, { src: 'manual-adjust' }, {
+        entry: {
+          st: 'card',
+          amt: target - before,
+          card: def.id,
+          desc: '手动调整「' + def.name + '」：' + fmt(before) + ' → ' + fmt(target),
+          src: 'manual-adjust',
+          dom: '',
+          before: before,
+          after: target,
+          assetCat: 'adjust',
+          assetFrom: '手动调整',
+          assetTo: '手动调整',
+        },
+      });
+    },
+  });
+  if (!r.ok) {
+    const msg = r.reason || '调整失败';
+    setAdjustHint(msg);
+    return { ok: false, code: (r.error && r.error.code) || 'ASSET_ADJUST_FAILED', message: msg, error: r.error };
+  }
+  closeModal('assetAdjustModal');
+  return { ok: true, changed: true, before: before, after: target, message: message };
+}
+
+function confirmAssetAdjust() {
+  return adjustAssetBalance(fieldValue('assetAdjustAssetId'), fieldValue('assetAdjustTarget'));
+}
+
 export {
   validateAssetDraft, assetReferencesOf, renderAssetDefs,
   openAssetModal, handleAssetSave, toggleAssetEnabled,
   archiveAssetDef, unarchiveAssetDef, delAssetDef,
+  openAssetAdjustModal, adjustAssetBalance, confirmAssetAdjust,
   undoAssetDelete, dismissAssetDeleteUndo, assetDeleteUndoBarHTML, restoreAssetDeletion,
   ASSET_DELETE_UNDO_LIMIT,
 };

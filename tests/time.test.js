@@ -109,6 +109,47 @@ describe('周期函数与旧导出保持一致（P1 替换的安全网）', () =
   });
 });
 
+// ===== 跨年周：周期键边界不能错位、相邻周不能撞键 =====
+// 2025-12-31 是周三，它所在的自然周（周一起算）横跨 2025 → 2026。
+describe('跨年周：weekStart / weekKey 在 anchor 1 / 3 / 7 下都正确', () => {
+  const wed = at(2025, 12, 31, 15, 30);
+  const cases = [
+    { anchor: 1, start: at(2025, 12, 29), key: '2025-12-29', end: at(2026, 1, 5) },
+    { anchor: 3, start: at(2025, 12, 31), key: '2025-12-31', end: at(2026, 1, 7) },
+    { anchor: 7, start: at(2025, 12, 28), key: '2025-12-28', end: at(2026, 1, 4) },
+  ];
+
+  it('weekStart / weekKey / rangeOf 的跨年边界', () => {
+    cases.forEach(c => {
+      expect(api.weekStart(wed, c.anchor)).toBe(c.start);
+      expect(api.weekKey(wed, c.anchor)).toBe(c.key);
+      expect(api.rangeOf('week', wed, c.anchor)).toEqual({ key: c.key, start: c.start, end: c.end });
+    });
+    // 同一周里的 12-31 与 01-01 必须落到同一个键上（年份切换不换周）
+    [1, 3, 7].forEach(a => {
+      expect(api.weekKey(at(2026, 1, 1, 9, 0), a)).toBe(api.weekKey(at(2025, 12, 31, 9, 0), a));
+    });
+  });
+
+  it('跨年周内每一天都归到同一个键', () => {
+    cases.forEach(c => {
+      for (let i = 0; i < 7; i++) {
+        expect(api.weekKey(api.addDays(c.start, i), c.anchor)).toBe(c.key);
+      }
+    });
+  });
+
+  it('相邻周键不碰撞：跨年那周的键与前后两周都不同', () => {
+    cases.forEach(c => {
+      const prevKey = api.weekKey(api.addDays(c.start, -1), c.anchor);
+      const nextKey = api.weekKey(c.end, c.anchor);
+      expect(new Set([prevKey, c.key, nextKey]).size).toBe(3);
+      // 相邻两周首尾相接：后一周起点就是前一周的 end
+      expect(api.weekStart(c.end, c.anchor)).toBe(c.end);
+    });
+  });
+});
+
 describe('now：可注入假时钟，且对回拨单调夹住', () => {
   it('注入后 now() 返回假时钟值', () => {
     const T = at(2025, 3, 1, 12, 0);

@@ -5,10 +5,11 @@ import { api } from './shim.js';
 const T = Date.UTC(2026, 0, 5, 12); // 周一
 const TRUE_COND = () => ({ mode: 'all', items: [{ metric: 'lifetime_achievement', op: '>=', value: 0, range: 'total' }] });
 
-function setup(exec) {
+function setup(exec, anchor) {
   api.patchState(s => {
     s.flows.push(api.normalizeFlow({
       id: 'f1', name: '限购流', condition: TRUE_COND(),
+      trigger: { type: 'period', period: 'week', anchor: anchor || 1 },
       steps: [{ id: 'c1', atom: 'entity.create', params: { kind: 'chore', name: '限购杂事' } }],
     }));
     s.products.push(api.normalizeProduct({
@@ -140,5 +141,28 @@ describe('每天 / 每周 / 每月三种周期口径的边界', () => {
       buy(); // 新周期买满后再拒绝
       expect(purchases()).toHaveLength(4);
     });
+  });
+});
+
+describe('限购周期跟随动作流的 trigger.anchor', () => {
+  const at = (m, d, h) => new Date(2026, m - 1, d, h, 30, 0, 0).getTime();
+
+  it('流配成周日起算：周一不重置，到下一个周日才重置', () => {
+    api.resetState();
+    api.__setClockForTest(() => at(1, 4, 12)); // 2026-01-04 周日
+    setup({ flowId: 'f1', maxPerPeriod: 1, period: 'week' }, 7);
+
+    buy(); // 本周第 1 次，允许
+    buy(); // 拒绝
+    expect(purchases()).toHaveLength(1);
+
+    api.__setClockForTest(() => at(1, 5, 0)); // 周一凌晨：自然周已换，但流的周期没换
+    buy();
+    expect(purchases()).toHaveLength(1);
+    expect(live().ext.execBuys.byProduct.p1.key).toBe(api.rangeOf('week', at(1, 4, 12), 7).key);
+
+    api.__setClockForTest(() => at(1, 11, 0)); // 下一个周日：新周期，重新计数
+    buy();
+    expect(purchases()).toHaveLength(2);
   });
 });

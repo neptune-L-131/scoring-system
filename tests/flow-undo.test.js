@@ -61,10 +61,9 @@ function businessSnap() {
     meters: s.ext.assetMeters.byAsset,
   });
 }
-// 故障注入比较用：全量状态，但排除只追加的审计（失败事务会保留尝试痕迹）
+// 故障注入比较用：全量状态的稳定投影
 function fullSnap() {
   const s = api.getState();
-  if (s.ext) delete s.ext.audit;
   return JSON.stringify(s);
 }
 function record(runId) { return live().ext.flowRuns.byId[runId]; }

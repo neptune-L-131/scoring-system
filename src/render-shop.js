@@ -123,7 +123,9 @@ function shopCardHTML(p,catId,prevCatId){
   if(exec){
     const per=exec.period==='day'?'天':exec.period==='month'?'月':'周';
     const lim=Number(exec.maxPerPeriod)||1;
-    execUsed=execBoughtCount(state.ext&&state.ext.execBuys,p.id,exec,now());
+    // 限购周期跟随流的 trigger.anchor；流已被删除时回落 1（此卡片本来也已禁用）
+    const anchor=(execFlow&&execFlow.trigger&&execFlow.trigger.anchor)||1;
+    execUsed=execBoughtCount(state.ext&&state.ext.execBuys,p.id,exec,now(),anchor);
     execTxt='买一次：执行「'+(execFlow?execFlow.name:'已删除的动作流')+'」一次 · 每'+per+'限'+lim+'次（本期 '+execUsed+'/'+lim+'）';
   }
   const execBad=!!exec&&(!execFlow||execFlow.enabled===false||execFlow.invalid||execUsed>=(Number(exec.maxPerPeriod)||1));

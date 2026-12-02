@@ -10,7 +10,7 @@ import { noteCheckinActivity, validProductTier } from './gate.js';
 import { Ledger, applyCheckinGain } from './ledger.js';
 import { closeModal, openModal } from './modal-host.js';
 import { markModalClean, rejectFields } from './form-contract.js';
-import { normalizeAssetPrice, normalizeProductBudget, normalizeProductExec, normalizeProductGate, normalizeProductGrants, setLoadIssue, setPersistBlocked } from './normalize.js';
+import { normalizeAssetPrice, normalizeProductBudget, normalizeProductExec, normalizeProductGate, normalizeProductGrants, resolveLoadVerdict, setLoadIssue } from './normalize.js';
 import { commit, save } from './persist.js';
 import { dayKey, logAmt, round2, clone, fmt, getTaskDomainIds, now, splitCents, taskHasType, taskScoreTypes, uid } from './pure.js';
 import { _loanAutoPaySkipOnce, loanInterestStart, processDailyTaskDebts, processLoans, processLoansWithDecayReserve, skipNextLoanAutoPay } from './debt.js';
@@ -644,8 +644,13 @@ function prodFail(code,reason,extra){
   throw e;
 }
 // 执行权商品：购买次数按执行权的周期口径统计（计数落 ext.execBuys，不依赖会被裁剪的流水）
-function execBoughtInPeriod(productId,exec,ts){
-  return execBoughtCount(state.ext&&state.ext.execBuys,productId,exec,ts);
+// anchor 必须由调用方传入「这条流」的 trigger.anchor：限购的周期边界要与流一致。
+function execBoughtInPeriod(productId,exec,ts,anchor){
+  return execBoughtCount(state.ext&&state.ext.execBuys,productId,exec,ts,anchor);
+}
+// 动作流周期锚点（1=周一 … 7=周日）；流对象缺失时回落 1，与旧行为一致
+function execFlowAnchor(flow){
+  return (flow&&flow.trigger&&flow.trigger.anchor)||1;
 }
 // 动作流执行失败 → 面向用户的中文原因（只做显示映射，不改执行语义）
 function execErrorText(err){
@@ -717,12 +722,15 @@ function buyProduct(id){
     if(!hasCurrencyLeg&&!hasAssetPrice)prodFail('INVALID_PRICE','价格需大于 0');
     // 执行权：先确认目标动作流可用，再确认本周期购买次数未超限（只读预检，失败整单回滚）
     let execFlow=null;
+    let execAnchor=1;
     if(execCfg){
       execFlow=(state.flows||[]).find(function(f){return f&&f.id===execCfg.flowId;})||null;
       if(!execFlow)prodFail('EXEC_FLOW_MISSING','购买失败：商品绑定的动作流不存在');
       if(execFlow.enabled===false||execFlow.invalid)prodFail('EXEC_FLOW_DISABLED','购买失败：商品绑定的动作流已停用');
       if(execFlow.trigger&&execFlow.trigger.type==='event')prodFail('EXEC_FLOW_EVENT','购买失败：事件触发流不能作为执行权');
-      const bought=execBoughtInPeriod(p.id,execCfg,now());
+      // 限购周期与流自身的周期同源：流配成周日起算，限购也在周日起算
+      execAnchor=execFlowAnchor(execFlow);
+      const bought=execBoughtInPeriod(p.id,execCfg,now(),execAnchor);
       if(bought>=execCfg.maxPerPeriod){
         prodFail('EXEC_PERIOD_LIMIT','购买失败：本周期最多购买 '+execCfg.maxPerPeriod+' 次（已买 '+bought+' 次）');
       }
@@ -829,7 +837,7 @@ function buyProduct(id){
       if(fr.skipped)prodFail('EXEC_SKIPPED','购买失败：执行「'+(execFlow.name||'动作流')+'」条件不成立，未执行');
       execRunId=fr.runId||'';
       // 本周期购买次数 +1：与付款、执行同一事务，失败时由事务快照一并回滚
-      noteExecBuy(state.ext&&state.ext.execBuys,p.id,execCfg,now());
+      noteExecBuy(state.ext&&state.ext.execBuys,p.id,execCfg,now(),execAnchor);
       // 双向识别：购买主腿流水 ↔ 运行记录（撤销时据此整单连带撤销）
       const primary=(state.logs||[]).find(function(l){return l&&l.orderId===orderId&&l.primaryPurchase;});
       if(!primary)prodFail('EXEC_FAILED','购买失败：无法登记本次执行');
@@ -947,12 +955,10 @@ function clearDataResults(){
   state.lastDebtDate=null;
   state.affairUndo={};
   state.ext.stats=emptyExt.stats;
-  state.ext.watermarks=emptyExt.watermarks;
   // 预算：重置周期实例与账本，保留分类定义与设置
   state.ext.budgets.current={};
   state.ext.budgets.periods={};
   state.ext.budgets.ledger=[];
-  state.ext.audit=[];
   state.ext.shadow=[];
   // 撤销留痕副本随主账本一并清空，避免清空后仍能看到已撤销记录
   state.ext.reversedLogs=[];
@@ -1070,8 +1076,8 @@ function clearEverything(){
   setState(defaults());
   resetWorkUiState();
   setLoadIssue(null);
-  // 用户显式选择“彻底重置”，视为放弃原存档：解除写入暂停
-  setPersistBlocked(false);
+  // 用户显式选择“彻底重置”，视为放弃原存档：解除读档失败造成的写盘暂停（含读档结论门闩）
+  resolveLoadVerdict();
   // 清掉 localStorage 残留：保留损坏备份（事故恢复用），清理阶段预设与备份提醒时间
   try{localStorage.removeItem(STAGE_PRESET_KEY);}catch(e){}
   try{localStorage.removeItem(BACKUP_KEY);}catch(e){}

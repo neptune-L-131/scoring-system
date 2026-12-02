@@ -32,37 +32,41 @@ function normalizeExecBuys(raw){
   return out;
 }
 
-// 周期键：与购买判定、商店展示使用同一个 rangeOf；执行权没有自定义锚点，周固定周一起算
-function execBuyPeriodKey(exec,ts){
-  return rangeOf((exec&&exec.period)||'week',ts,1).key;
+// 周期键：与购买判定、商店展示使用同一个 rangeOf。
+// anchor 必须取「这条执行权所绑定的动作流」的 trigger.anchor（1=周一 … 7=周日）：
+// 流的周期由它自己起算，限购若固定周一起算就会出现两个「本周期」重置日。
+// anchor 缺失/非法时回落到 1，保持旧存档与旧调用点的行为不变。
+function execBuyPeriodKey(exec,ts,anchor){
+  const a=Math.min(7,Math.max(1,Math.round(Number(anchor)||1)));
+  return rangeOf((exec&&exec.period)||'week',ts,a).key;
 }
 
 // 本周期已购买次数：记录键与当前周期不一致（含跨周期、改周期口径）时按 0 处理
-function execBoughtCount(store,productId,exec,ts){
+function execBoughtCount(store,productId,exec,ts,anchor){
   const by=(store&&store.byProduct)||{};
   const rec=by[productId];
   if(!rec||!rec.key)return 0;
-  if(rec.key!==execBuyPeriodKey(exec,ts))return 0;
+  if(rec.key!==execBuyPeriodKey(exec,ts,anchor))return 0;
   return Math.max(0,Math.round(toNum(rec.n)));
 }
 
 // 购买成功后记一次：跨周期自动开启新记录（从 1 起算）。
 // 调用点在事务内，失败回滚由 Ledger 快照整体还原，无需手工补偿。
-function noteExecBuy(store,productId,exec,ts){
+function noteExecBuy(store,productId,exec,ts,anchor){
   if(!store||typeof store!=='object'||!productId)return;
   if(!store.byProduct||typeof store.byProduct!=='object')store.byProduct={};
-  const key=execBuyPeriodKey(exec,ts);
-  const n=execBoughtCount(store,productId,exec,ts);
+  const key=execBuyPeriodKey(exec,ts,anchor);
+  const n=execBoughtCount(store,productId,exec,ts,anchor);
   store.byProduct[productId]={key:key,n:n+1};
   store.v=EXEC_BUY_VERSION;
 }
 
 // 撤销购买后退回一次额度：只在同一周期内退，跨周期撤销不影响当前周期计数
-function releaseExecBuy(store,productId,exec,ts){
+function releaseExecBuy(store,productId,exec,ts,anchor){
   if(!store||!store.byProduct||!productId)return;
   const rec=store.byProduct[productId];
   if(!rec||!rec.key)return;
-  if(rec.key!==execBuyPeriodKey(exec,ts))return;
+  if(rec.key!==execBuyPeriodKey(exec,ts,anchor))return;
   const n=Math.max(0,Math.round(toNum(rec.n))-1);
   if(n>0)rec.n=n;
   else delete store.byProduct[productId];

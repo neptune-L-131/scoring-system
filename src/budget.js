@@ -5,6 +5,7 @@ import { newExtState, defaultBudgetSettings, defaultBudgetsState } from './defau
 import { Ledger } from './ledger.js';
 import { periodKey, fmt, now, uid, budgetBounds, round4, currencyOf, money } from './pure.js';
 import { state } from './state.js';
+import { recordBudgetTrace } from './trace.js';
 import { domainName } from './utils.js';
 // budget.js —— 现实预算规则引擎（BudgetEngine）
 // 由 app.js 按功能拆分（第五轮可维护性重构），行为不变。
@@ -66,7 +67,7 @@ const BudgetEngine=(function(){
     const out={entryAmount:0,spent:0,overspend:0,entryCount:0,currency:null,mixed:false};
     const codes=[];
     categories().forEach(function(cat){
-      if(!cat||cat.archived||cat.enabled===false)return;
+      if(!cat||cat.enabled===false)return;
       const cur=currencyOf(cat);
       if(codes.indexOf(cur)<0)codes.push(cur);
       const got=readPeriod(cat,ts);
@@ -85,7 +86,7 @@ const BudgetEngine=(function(){
       // 冲正同样 amount=0。若参与“最近一笔”选择会把 entryAmount 误置为 0，导致条件判断误判。
       if(e.source==='refund'||e.source==='reversal')return;
       const cat=category(e.categoryId);
-      if(!cat||cat.archived||cat.enabled===false)return;
+      if(!cat||cat.enabled===false)return;
       if(e.periodKey!==budgetBounds(cat.cycle,ts,cat.anchor).key)return;
       const t=Number(e.ts)||0;
       if(t>latestTs){latestTs=t;out.entryAmount=round4(Number(e.amount)||0);}
@@ -203,7 +204,6 @@ const BudgetEngine=(function(){
     if(!(amount>0))return{ok:false,code:'BUDGET_INVALID_AMOUNT',reason:'金额必须大于 0'};
     const cat=category(catId);
     if(!cat)return{ok:false,code:'BUDGET_CATEGORY_MISSING',reason:'预算分类不存在'};
-    if(cat.archived)return{ok:false,code:'BUDGET_CATEGORY_ARCHIVED',reason:'预算分类已归档'};
     if(!cat.enabled)return{ok:false,code:'BUDGET_CATEGORY_DISABLED',reason:'预算分类已停用'};
     const bd=budgets();
     const b=budgetBounds(cat.cycle,ts,cat.anchor);
@@ -362,6 +362,19 @@ const BudgetEngine=(function(){
       if(isPenalty){
         if(res.entryId)penaltyLogIds.push(res.entryId);
         p.penaltyCharged=round4(p.penaltyCharged+e.amount);
+        // 判定留痕：惩罚是「点态口径」的直接结果（超支水位当时是多少、规则参数是什么），
+        // 事后账目可复算，但「为什么这条规则当时触发」只有这一条当时的记录能回答。
+        const rule=(cat.rules||[]).find(function(r){return r&&r.id===e.ruleId;})||{id:e.ruleId,kind:'penalty',params:{}};
+        recordBudgetTrace({
+          cat:cat, ts:plan.ts, rule:rule, amount:e.amount, account:e.account,
+          ledgerId:res.entryId||'', entryId:entryId,
+          waterAfter:Math.max(round4(Number(p.penalizedOverspend)||0),round4(Number(plan.overspendAfter)||0)),
+          ctx:{
+            deltaOverspend:plan.deltaOverspend,overspendBefore:plan.overspendBefore,
+            overspendAfter:plan.overspendAfter,entryCountAfter:plan.entryCountAfter,
+            waterBefore:plan.waterBefore
+          }
+        });
       }else{
         if(res.entryId)feedbackLogIds.push(res.entryId);
         p.feedbackGranted=round4(p.feedbackGranted+e.amount);
@@ -409,7 +422,6 @@ const BudgetEngine=(function(){
     if(!(amount>0))return{ok:false,code:'BUDGET_INVALID_AMOUNT',reason:'金额必须大于 0'};
     const cat=category(catId);
     if(!cat)return{ok:false,code:'BUDGET_CATEGORY_MISSING',reason:'预算分类不存在'};
-    if(cat.archived)return{ok:false,code:'BUDGET_CATEGORY_ARCHIVED',reason:'预算分类已归档'};
     if(!cat.enabled)return{ok:false,code:'BUDGET_CATEGORY_DISABLED',reason:'预算分类已停用'};
     const b=budgetBounds(cat.cycle,ts,cat.anchor);
     const live=(budgets().periods[cat.id]||{})[b.key]||null;
@@ -801,7 +813,6 @@ export function registerBudgetPreflightPolicy(){Ledger.registerPolicy({phase:'be
     if(!p||!p.budget||!p.budget.categoryId)return true;
     const cat=BudgetEngine.category(p.budget.categoryId);
     if(!cat)return{deny:true,code:'BUDGET_CATEGORY_MISSING',reason:'商品绑定的预算分类不存在'};
-    if(cat.archived)return{deny:true,code:'BUDGET_CATEGORY_ARCHIVED',reason:'商品绑定的预算分类已归档'};
     if(!cat.enabled)return{deny:true,code:'BUDGET_CATEGORY_DISABLED',reason:'商品绑定的预算分类已停用'};
     if(!(Number(p.budget.amount)>0))return{deny:true,code:'BUDGET_AMOUNT_INVALID',reason:'商品绑定了预算分类但现实金额为 0'};
     return true;
@@ -814,7 +825,7 @@ registerPointMetricProvider('budget_remaining',function(it,ts){
   const target=it.target||'';
   if(!target)return 0;
   const cat=BudgetEngine.category(target);
-  if(!cat||!cat.enabled||cat.archived)return 0;
+  if(!cat||!cat.enabled)return 0;
   const p=BudgetEngine.readPeriod(cat,ts).period;
   // 剩余额度按“基础限额 + 本期扩容”计算，与超支惩罚同一口径；
   // 退回增加可用额度，因此这里必须用净花费，不能直接用 gross spent。

@@ -1,6 +1,6 @@
 import { claimedChoreIds, choreClaimOf } from './affair-steps.js';
 import { checkAchievements } from './business.js';
-import { budgetBadgeHTML, budgetBindingHTML, budgetOf, budgetRefOf, commitActionBudget, openBudgetAmountDialog, readBudgetBinding, rememberBudgetDraft, resolveActionBudget, reverseBoundBudget } from './budget-binding.js';
+import { budgetBadgeHTML, budgetBindingHTML, budgetOf, budgetRefOf, commitActionBudget, openBudgetAmountDialog, readBudgetBinding, rememberBudgetDraft, resolveActionBudget, reverseBoundBudget, unhandledOverspendNote } from './budget-binding.js';
 import { choreCycleDueAfter, choreCycleOf, choreMarkCompletion, choreUndoCompletion } from './chore-cycle.js';
 import { choreOrderInsert, normalizeChoreTags, sortChoresByOrder, choreTagMatches, choreTagIncludes, choreTagKey, collectChoreTags } from './chore-list.js';
 import { runCommand } from './command.js';
@@ -84,9 +84,16 @@ function toggleChoreDone(id,resolved){
   if(!c)return;
   if(choreDoneNow(c)){
     // 取消勾选：联动撤销现实账目（当期硬撤 / 跨期冲正），失败整单回滚
+    // 已完成结算的取消只作废「本期结算资格」、不回收已发活力点，必须明确告知，
+    // 否则用户会以为系统吞了一次完成。
+    const cyc=choreCycleOf(c);
+    const hist=Array.isArray(c.history)?c.history:[];
+    const last=hist.length?hist[hist.length-1]:null;
+    const settledCompletion=cyc?!!(last&&last.settled===true):c.settled===true;
     runCommand({
       label:'chore-uncheck',
       failText:'取消失败：现实账目未能撤销',
+      toast:settledCompletion?{msg:'本次完成已计入结算，取消后本期不再重复发放',type:'warn'}:null,
       run:function(){
         if(c.budgetRef)reverseBoundBudget(c.budgetRef);
         // 进度值零和：按勾选时的领域分摊快照逐领域回退（不按当前配置重算）
@@ -124,7 +131,7 @@ function toggleChoreDone(id,resolved){
     label:'chore-check',
     failText:'勾选失败：现实账目未写入',
     // 勾完该行会立刻离开待办、进入默认收起的「已完成」：给一条即时提示，避免被当成误删
-    toast:{msg:'已完成「'+c.name+'」，可在「已完成」查看'},
+    toast:{msg:'已完成「'+c.name+'」，可在「已完成」查看'+unhandledOverspendNote(plan)},
     onFail:function(){if(plan)rememberBudgetDraft('chore',c.id,plan.amount);},
     run:function(tx){
       const at=now();

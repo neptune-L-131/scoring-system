@@ -18,12 +18,14 @@ const EDIT_MODALS = {
   flowModal: 1,
   prodModal: 1,
   budgetCatModal: 1,
+  scorecardModal: 1,
 };
 
 // 动态容器没有表单控件的 value，额外把 innerHTML 纳入快照
 const WATCH = {
   choreModal: ['choreTags'],
   flowModal: ['flowCondItems', 'flowStepList'],
+  scorecardModal: ['scorecardRows'],
 };
 
 const snapshots = {};

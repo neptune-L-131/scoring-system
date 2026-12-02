@@ -34,6 +34,13 @@ function fmtTime(ts){
   if(diff<7)return Math.floor(diff)+'天前';
   return(d.getMonth()+1)+'/'+d.getDate();
 }
+// 项目族的日期格式化（从 render-work.js 原样下沉：panel 与 modal 都要用，放 pure 才不造环）
+function frSameDay(ts1,ts2){const a=new Date(ts1),b=new Date(ts2);return a.getFullYear()===b.getFullYear()&&a.getMonth()===b.getMonth()&&a.getDate()===b.getDate();}
+function fmtClock(ts){const d=new Date(ts);return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');}
+function fmtPlan(ts){const d=new Date(ts);return (d.getMonth()+1)+'/'+d.getDate()+' '+fmtClock(ts);}
+function fmtDateCal(ts){const d=new Date(ts),wd=['日','一','二','三','四','五','六'];return (d.getMonth()+1)+'月'+d.getDate()+'日 周'+wd[d.getDay()];}
+function toLocalInput(ts){if(!ts)return '';const d=new Date(ts);const p=function(x){return String(x).padStart(2,'0');};return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'T'+p(d.getHours())+':'+p(d.getMinutes());}
+function fromLocalInput(v){if(!v)return null;const t=new Date(v).getTime();return isNaN(t)?null:t;}
 function esc(s){const d=document.createElement('div');d.textContent=s;return d.innerHTML}
 function escAttr(s){return esc(String(s==null?'':s)).replace(/"/g,'&quot;');}
 // 任务所属领域（新装/导入均由 parseState 归一为 domainIds 数组）
@@ -233,7 +240,6 @@ function isGateMetric(m){return COND_GATE_METRICS.indexOf(m)>=0;}
 function toNum(v,def){const n=Number(v);return isFinite(n)?n:(def===undefined?0:def);}
 function toTs(v){const n=Number(v);return (isFinite(n)&&n>0)?n:null;}
 function asArray(v){return Array.isArray(v)?v:[];}
-function defaultWatermark(){return {best:0,at:null};}
 function dateKeyOffset(daysAgo){
   return time.keyOffset(daysAgo);
 }
@@ -292,7 +298,7 @@ function migrateAffair(a){
 }
 
 
-export { uid, fmt, now, daysSince, effectiveLastTs, taskCheckedToday, fmtTime, esc, escAttr, clone, splitCents, logHasType, taskScoreTypes, taskHasType, getTaskDomainIds, round2, logAmt, stageRewards, taskIsStaged, stageValues, stageSel, stageValueAt, stageCellLabel, stageNetAt, calcCheckIn, calcSkip, dayKey, weekStartKey, weekStartTs, periodKey, dayStartTs, prevPeriodRange, condWindowByRange, validRange, normOp, isPointMetric, parseEntityTarget, isEntityMetricFor, isEntityPointMetric, isEntityOnlyMetric, isAssetMetric, isAssetHoldMetric, validAssetCat, assetCatName, assetLogMeta, isAffairMetric, isChoreMetric, isStage1Metric, isGateMetric, toNum, toTs, asArray, defaultWatermark, dateKeyOffset, budgetBounds, weekAnchorName, round4, isCurrencyCode, currencyOf, historicalCurrencyOf, money, affairSteps, affairTotalSteps, affairDoneSteps, affairLastAdvance, affairCurve, affairCurveType, affairTargetAt, affairIsDone, migrateAffair };
+export { uid, fmt, now, daysSince, effectiveLastTs, taskCheckedToday, fmtTime, esc, escAttr, clone, splitCents, logHasType, taskScoreTypes, taskHasType, getTaskDomainIds, round2, logAmt, stageRewards, taskIsStaged, stageValues, stageSel, stageValueAt, stageCellLabel, stageNetAt, calcCheckIn, calcSkip, dayKey, weekStartKey, weekStartTs, periodKey, dayStartTs, prevPeriodRange, condWindowByRange, validRange, normOp, isPointMetric, parseEntityTarget, isEntityMetricFor, isEntityPointMetric, isEntityOnlyMetric, isAssetMetric, isAssetHoldMetric, validAssetCat, assetCatName, assetLogMeta, isAffairMetric, isChoreMetric, isStage1Metric, isGateMetric, toNum, toTs, asArray, dateKeyOffset, budgetBounds, weekAnchorName, round4, isCurrencyCode, currencyOf, historicalCurrencyOf, money, affairSteps, affairTotalSteps, affairDoneSteps, affairLastAdvance, affairCurve, affairCurveType, affairTargetAt, affairIsDone, migrateAffair, frSameDay, fmtClock, fmtPlan, fmtDateCal, toLocalInput, fromLocalInput };
 
 function idleDaysSince(baseTs,refTs){
   if(!baseTs)return null;

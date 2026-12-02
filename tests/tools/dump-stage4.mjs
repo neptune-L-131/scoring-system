@@ -96,15 +96,7 @@ function statsView(s) {
     evictedCards: sortedObj(evi.cards),
   };
 }
-function watermarksView(s) {
-  const w = (s.ext && s.ext.watermarks) || {};
-  return {
-    vitality: (w.vitality && w.vitality.best) || 0,
-    achievement: (w.achievement && w.achievement.best) || 0,
-    totalProgress: (w.totalProgress && w.totalProgress.best) || 0,
-  };
-}
-// 账本投影：撤销应完全还原的“用户可见账”。统计累计与水位是只增不减的痕迹，故不在此列。
+// 账本投影：撤销应完全还原的“用户可见账”。统计累计是只增不减的痕迹，故不在此列。
 // 余额为 0 的卡键是写入后留下的空壳（初始 fixture 里没有），不计入“已还原”口径。
 function bizView(s) {
   const cards = {};
@@ -196,7 +188,6 @@ function snapshotOf(s) {
     logs: (s.logs || []).map(logView),
     tasks: tasksView(s),
     stats: statsView(s),
-    watermarks: watermarksView(s),
     assetMeters: metersView(s),
     idem: idemView(s),
     lastRun: (s.flows || []).map(f => ({ id: f.id, lastRun: normText(f.lastRun || '') })),

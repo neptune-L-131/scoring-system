@@ -1,7 +1,8 @@
 import { renderAssetDefs } from './asset-ui.js';
 import { registerRenderer } from './render.js';
-import { eachStatsBucket, weekScore } from './conditions.js';
+import { eachStatsBucket } from './conditions.js';
 import { ASSET_LOG_CATS, LOG_DISPLAY } from './constants.js';
+import { renderScorecardPanel } from './score-panel.js';
 import { delDomain, delMetric, openMetricModal, renameDomain } from './library.js';
 import { openAchModal } from './modals.js';
 import { assetCatName, assetLogMeta, dayKey, esc, escAttr, fmt, fmtTime, now } from './pure.js';
@@ -9,7 +10,7 @@ import { achCardHTML, setScoreCell } from './render-work.js';
 import { registerPanelTarget } from './render-targets.js';
 import { state } from './state.js';
 import { accountLabel, shadowLabel } from './stats.js';
-import { addDays, dayDiff, dayStart as dayStartOf, weekStart } from './time.js';
+import { addDays, dayDiff, dayStart as dayStartOf } from './time.js';
 import { toggleCollapse } from './ui-events.js';
 import { UNDO_ADAPTERS, undoLog } from './undo.js';
 import { toast } from './toast.js';
@@ -104,7 +105,7 @@ function renderBank(){
 
   drawChart();
   drawVitalityFlowChart();
-  drawWeekCompareChart();
+  renderScorecardPanel();
 
   renderBankLogs();
   renderShadowList();
@@ -147,6 +148,8 @@ function ledgerSrcGroup(l){
   if(s.indexOf('flow')===0)return{key:'flow',name:'动作流'};
   if(s.indexOf('achievement')===0)return{key:'achievement',name:'里程碑'};
   if(s.indexOf('card')===0||s.indexOf('asset')===0||s==='exempt-use')return{key:'asset',name:'资产'};
+  // 资产手动调整沿用 manual-adjust 事务：按流水账户归到「资产」，便于在来源筛选里找到
+  if(s==='manual-adjust'&&l&&l.st==='card')return{key:'asset',name:'资产'};
   return{key:'system',name:'系统'};
 }
 // 进度类流水可能一笔跨多个领域：拆分优先，缺失时退回 dom，再缺则归默认领域
@@ -926,10 +929,12 @@ function drawVitalityFlowChart(){
     const start=addDays(end,-7);
     weekRanges.push({start:start,end:end});
   }
+  // 窗口是「今天往前滚动 7 天」，不是自然周：标签必须写明天数区间，
+  // 不能写「本周/上周」（会让人以为是周一起算的自然周）。
+  // 第 i 个窗口（i>=1）覆盖「7i ~ 7i+6 天前」，i=0 覆盖最近 7 天（含今天）。
   const weekLabels=weekRanges.map((wr,i)=>{
-    if(i===0)return'本周';
-    if(i===1)return'上周';
-    return(i+1)+'周前';
+    if(i===0)return'最近 7 天';
+    return(i*7)+'–'+(i*7+6)+' 天前';
   });
   // For each week, categorize vitality flow:
   // 产出: vitality earned from check-ins (src='checkin', st='vitality', amt>0)
@@ -998,89 +1003,6 @@ function drawVitalityFlowChart(){
   });
   // Baseline
   s+='<line x1="'+padL+'" y1="'+(padT+cH)+'" x2="'+(W-padR)+'" y2="'+(padT+cH)+'" stroke="'+(isDark?'#5a5a60':'#ccc')+'" stroke-width="1.5"/>';
-  svg.innerHTML=s;
-}
-
-function drawWeekCompareChart(){
-  const svg=document.getElementById('weekCompareChart');
-  if(!svg)return;
-  const summaryEl=document.getElementById('weekCompareSummary');
-  const weeks=6,anchor=1;
-  const todayTs=dayStartOf(now());
-  const ranges=[];
-  for(let i=weeks-1;i>=0;i--){
-    const start=addDays(weekStart(todayTs,anchor),-i*7);
-    ranges.push({start:start,end:addDays(start,7)});
-  }
-  const data=ranges.map((r,i)=>{
-    const w=weekScore(r.start,r.end);
-    const label=i===weeks-1?'本周':i===weeks-2?'上周':((weeks-1-i)+'周前');
-    return {label:label,score:w.score,investRate:w.investRate,prog:w.prog,vit:w.vit,ach:w.ach,checkins:w.checkins,invest:w.invest,consume:w.consume};
-  });
-  const cur=data[weeks-1],prev=data[weeks-2];
-  if(summaryEl&&cur&&prev){
-    const delta=cur.score-prev.score;
-    const cls=delta>0?'up':delta<0?'down':'';
-    const arrow=delta>0?'↑':delta<0?'↓':'＝';
-    summaryEl.innerHTML='<b>'+fmt(cur.score)+'</b> vs <b>'+fmt(prev.score)+'</b> <span class="'+cls+'">'+arrow+' '+fmt(Math.abs(delta))+'</span>';
-  }
-  const isDark=document.documentElement.getAttribute('data-theme')==='dark';
-  const colorBar=isDark?'#7894b5':'#5b7fa8';
-  const colorNeg=isDark?'#c87060':'#c0564e';
-  const colorLine=isDark?'#7ab088':'#5b9a6e';
-  const gridColor=isDark?'#42424a':'#e0e0e0';
-  const labelColor=isDark?'#6e6e74':'#aaa';
-  let minScore=0,maxScore=1;
-  data.forEach(d=>{if(d.score<minScore)minScore=d.score;if(d.score>maxScore)maxScore=d.score;});
-  if(minScore>0)minScore=0;
-  if(maxScore<=0)maxScore=1;
-  const W=700,H=220,padL=42,padR=48,padT=14,padB=26;
-  const cW=W-padL-padR,cH=H-padT-padB;
-  const groupW=cW/weeks,barW=groupW*0.5;
-  const range=(maxScore-minScore)||1;
-  const yScore=v=>padT+cH-((v-minScore)/range)*cH;
-  const yInvest=v=>padT+cH-(Math.max(0,Math.min(100,v))/100)*cH;
-  const xCenter=i=>padL+groupW*i+groupW/2;
-  let s='';
-  for(let g=0;g<=4;g++){
-    const y=padT+(cH/4)*g;
-    const val=maxScore-(range/4)*g;
-    s+='<line x1="'+padL+'" y1="'+y+'" x2="'+(W-padR)+'" y2="'+y+'" stroke="'+gridColor+'" stroke-width="1"/>';
-    s+='<text x="'+(padL-5)+'" y="'+(y+3)+'" text-anchor="end" font-size="9" fill="'+labelColor+'">'+fmt(val)+'</text>';
-  }
-  if(minScore<0){
-    const y0=yScore(0);
-    s+='<line x1="'+padL+'" y1="'+y0+'" x2="'+(W-padR)+'" y2="'+y0+'" stroke="'+(isDark?'#5a5a60':'#ccc')+'" stroke-width="1.2"/>';
-  }
-  [['0','0%'],['50','50%'],['100','100%']].forEach(pair=>{
-    const y=yInvest(Number(pair[0]));
-    s+='<text x="'+(W-padR+6)+'" y="'+(y+3)+'" font-size="9" fill="'+labelColor+'">'+pair[1]+'</text>';
-  });
-  let ratePath='';
-  data.forEach((d,i)=>{
-    const x=xCenter(i),y=yInvest(d.investRate);
-    ratePath+=(i===0?'M':'L')+x+','+y+' ';
-  });
-  s+='<path d="'+ratePath+'" fill="none" stroke="'+colorLine+'" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>';
-  data.forEach((d,i)=>{
-    const x=xCenter(i),y=yInvest(d.investRate);
-    const rTip=d.label+' 投资率 <b>'+fmt(d.investRate)+'%</b>';
-    s+='<circle cx="'+x+'" cy="'+y+'" r="3" fill="'+colorLine+'" onmouseover="showChartTip(event,\''+rTip.replace(/'/g,'\\\'')+'\')" onmouseout="hideChartTip()"/>';
-  });
-  data.forEach((d,i)=>{
-    const x=xCenter(i);
-    const y0=yScore(0),yy=yScore(d.score);
-    const yTop=Math.min(y0,yy),hBar=Math.max(1,Math.abs(yy-y0));
-    const fill=d.score<0?colorNeg:colorBar;
-    const tip='<b>'+d.label+'</b> 总分 '+fmt(d.score)
-      +'<br>进度 +'+fmt(d.prog)+'　活力 '+fmt(d.vit)
-      +'<br>成果 +'+fmt(d.ach)+'　打卡 '+d.checkins+'次'
-      +'<br>投资 '+fmt(d.invest)+'　消费 '+fmt(d.consume)
-      +'<br>投资率 '+fmt(d.investRate)+'%';
-    s+='<rect class="svg-bar" x="'+(x-barW/2)+'" y="'+yTop+'" width="'+barW+'" height="'+hBar+'" fill="'+fill+'" rx="2" onmouseover="showChartTip(event,\''+tip.replace(/'/g,'\\\'')+'\')" onmouseout="hideChartTip()"/>';
-    s+='<text x="'+x+'" y="'+(yTop-4)+'" text-anchor="middle" font-size="9" font-weight="600" fill="'+labelColor+'">'+fmt(d.score)+'</text>';
-    s+='<text x="'+x+'" y="'+(H-8)+'" text-anchor="middle" font-size="9" fill="'+labelColor+'">'+d.label+'</text>';
-  });
   svg.innerHTML=s;
 }
 
@@ -1171,7 +1093,7 @@ function renderMetricChips(){
   mc.innerHTML=html;
 }
 
-export { renderBank, toggleShadowList, renderShadowList, chartState, toggleChartSeries, toggleTrendMode, showChartTip, hideChartTip, drawChart, drawVitalityFlowChart, drawWeekCompareChart, renderRadar, renderMetricChips, setLedgerFilter, clearLedgerFilter, toggleLedgerShadowFilter, toggleLedgerDay, toggleLedgerDetail, focusLedgerLink, bankUndoRun };
+export { renderBank, toggleShadowList, renderShadowList, chartState, toggleChartSeries, toggleTrendMode, showChartTip, hideChartTip, drawChart, drawVitalityFlowChart, renderRadar, renderMetricChips, setLedgerFilter, clearLedgerFilter, toggleLedgerShadowFilter, toggleLedgerDay, toggleLedgerDetail, focusLedgerLink, bankUndoRun };
 
 registerRenderer('bank', renderBank);
 

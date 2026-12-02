@@ -1,4 +1,7 @@
 ﻿import { STATS_VERSION } from './src/constants.js';
+import { aiEntities } from './src/ai-entities.js';
+import { aiBrief, aiBriefJSON, aiSerialize } from './src/ai-view.js';
+import { aiWhy } from './src/ai-why.js';
 import { registerBudgetPreflightPolicy } from './src/budget.js';
 import { initCondPanelDismiss } from './src/cond-ui.js';
 import { maybeBackupReminder } from './src/data.js';
@@ -10,9 +13,9 @@ import { handleMetricSave } from './src/library.js';
 import { bindTaskSliders, handleAchSave, handleProdSave, handleTaskSave } from './src/modals.js';
 import { initModalA11y } from './src/modal-host.js';
 import { requestModalClose } from './src/form-contract.js';
-import { loadIssue } from './src/normalize.js';
+import { loadIssue, persistBlocked } from './src/normalize.js';
 import { save, initPersistHooks } from './src/persist.js';
-import { initPWA, loadStateFromStorage, showLoadBanner } from './src/pwa.js';
+import { dismissPersistNotice, ensureStoragePersisted, importDataFromPicker, initPWA, loadStateFromStorage, showLoadBanner, startFreshArchive } from './src/pwa.js';
 import { handleAffairSave, initTaskReveal, saveAffairPlan, saveChore, saveChoreConfig, savePreset, initAffairMenuDismiss, requestAffairModalClose } from './src/render-work.js';
 import { render } from './src/render.js';
 import { runStartupProcessors } from './src/startup.js';
@@ -29,31 +32,26 @@ import { toast } from './src/toast.js';
 async function init(){
   setState(await loadStateFromStorage());
   if(loadIssue){
-    if(loadIssue.type==='timeout'||loadIssue.type==='read-error'){
-      showLoadBanner(loadIssue.type);
-      toast(loadIssue.type==='timeout'
+    const type=loadIssue.type;
+    showLoadBanner(loadIssue);
+    if(type==='timeout'||type==='read-error'){
+      toast(type==='timeout'
         ?'读取本地存档超时：本次已暂停写入，避免空白数据覆盖原存档。请点顶部「重试读取」'
         :'无法读取本地存档：本次已暂停写入，避免覆盖原存档。请点顶部「重试读取」','err');
-    }else if(loadIssue.type==='future'){
+    }else if(type==='future'){
       // 高版本存档：拒载且已暂停写盘（normalize 里置位），不让默认值覆盖原存档
-      const rb=document.getElementById('recoverBar');
-      if(rb){
-        rb.style.display='flex';
-        rb.innerHTML='<span>本地存档由更高版本（v'+loadIssue.from+'）写入，本次已暂停写入以保护原数据。请升级应用后再打开。</span>';
-      }
       toast('存档版本高于当前应用（v'+loadIssue.from+'），已暂停写入以保护原数据','err');
+    }else if(type==='lost'){
+      toast('本地存档不见了：本次已暂停写入。请从备份恢复，或导入之前导出的 JSON','err');
+    }else if(type==='salvaged'){
+      toast('本地存档不完整：已读出可读部分但尚未写入，请选择「尝试恢复」或「新建空库」','err');
     }else{
-      toast(loadIssue.type==='salvaged'
-        ?'检测到数据不完整，已自动修复并恢复可读部分（原始内容已备份）'
-        :'本地数据已损坏，已重置（原始内容已备份）','err');
-      if(loadIssue.type==='corrupt'){const rb=document.getElementById('recoverBar');if(rb)rb.style.display='flex';}
+      toast('本地数据已损坏：本次已暂停写入，请选择「尝试恢复」或「新建空库」','err');
     }
   }
   maybeBackupReminder();
-  // 申请持久化存储，降低浏览器自动清理 IndexedDB 的风险
-  try{
-    if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(function(){});
-  }catch(e){}
+  // 申请持久化存储，降低浏览器自动清理 IndexedDB 的风险；未获授权时顶部常驻提示
+  ensureStoragePersisted();
   const n=new Date(),wd=['日','一','二','三','四','五','六'];
   document.getElementById('todayDate').textContent=
     n.getFullYear()+'.'+String(n.getMonth()+1).padStart(2,'0')+'.'+String(n.getDate()).padStart(2,'0')+' 周'+wd[n.getDay()];
@@ -117,7 +115,8 @@ async function init(){
   });
 
   runStartupProcessors();
-  save();
+  // 启动写盘与「读档是否干净」绑定：读档不干净时绝不把空白库 / 修复片段写回存档
+  if(!persistBlocked())save();
   setInterval(schedulerTick,60000);
   initDrag();
   initTaskReveal();
@@ -151,6 +150,7 @@ import * as m_library from './src/library.js';
 import * as m_shell from './src/shell.js';
 import * as m_render_work from './src/render-work.js';
 import * as m_render_bank from './src/render-bank.js';
+import * as m_score_panel from './src/score-panel.js';
 import * as m_asset_ui from './src/asset-ui.js';
 import * as m_asset_use from './src/asset-use.js';
 import * as m_flow_ui from './src/flow-ui.js';
@@ -177,14 +177,29 @@ const __ALL__ = Object.assign({},
   m_conditions, m_entities, m_entity_convert, m_business, m_library, m_shell, m_render_work, m_render_bank,
   m_render_shop, m_render_budget, m_cycle, m_cond_ui, m_ui_events, m_undo, m_modals,
   m_data, m_pwa, m_debug, m_startup, m_modal_host, m_form_contract, m_asset_ui, m_asset_use, m_flow_ui,
-  m_event_bus, m_post_commit);
+  m_event_bus, m_post_commit, m_score_panel);
 
-const __HANDLERS__ = ["addAffairFromInput","addChoreFromInput","addChoreTag","addCollection","addCondGroup","addCondItem","addDomain","addShopCategory","advanceAffairStep","affairAccSummaryRefresh","affairAddStep","affairCalShift","affairConvertToChore","affairCurveInput","affairCurveRefresh","affairMoveStep","affairRemoveStep","affairSelectDay","affairStepDelegateExisting","affairStepDelegateNew","affairStepUndelegate","affairStepInput","affairStepTime","affairToChore","affairUndoAction","applyAffairPreset","applyStagePreset","archiveAssetDef","attemptRecovery","bankUndoRun","budgetAmountCancel","budgetAmountConfirm","budgetAmountInput","budgetBindingModeChange","budCondModeChange","budRuleAccountChanged","budRuleAdd","budRuleDelete","budRuleDoneWhen","budRuleEditWhen","budRuleKindChanged","budRuleModeChanged","budRuleMove","buyProduct","cancelAffairDelete","cancelDomainChange","changeGroupMode","changeSoldoutCat","checkIn","choreCfgInputPreview","choreCycleToggle","choreConvertFromModal","choreUndoConversionFromModal","clearDataResults","clearEverything","clearLedgerFilter","closeAffairMenu","closeAffairModal","closeModal","commitCondOp","completeAffair","completeAffairStep","confirmAffairDelete","confirmCondDays","confirmDelAch","confirmDelBudgetCategory","confirmDelProd","confirmDelTask","confirmReverseBudgetEntry","confirmReverseRefundEntry","delAffair","delAssetDef","delChore","dismissAffairDeleteUndo","delCollection","delDomain","delMetric","delPreset","delShopCategory","dismissBudgetAnchorNotice","editCondValue","exportData","filterByDomain","focusLedgerLink","goTab","handleAssetSave","hideChartTip","importData","installApp","jumpToAgendaItem","manualAdjustBalance","onProdBudgetChange","onProdAssetPriceChange","onProdKindChange","onProdGateModeChange","onProdTierChange","onStageEnabled","onStageInput","openAchModal","openAffairModal","openAffairPlanModal","openAssetModal","openBudgetCatModal","openChoreConfigModal","openChoreModal","openCondMetricPanel","openCondOpPanel","openMetricModal","openModal","openPresetModal","openProdModal","openQuickRecordModal","openTaskModal","pickCondAggregate","pickCondAsset","pickCondBudgetCat","pickCondDomain","pickCondEntity","pickCondEntityKind","pickCondMetric","pickCondMilestone","pickCondNewFilter","pickCondRange","pickCondTargetType","pickCondTag","pickCondTask","pickChoreTag","presetCurveInput","presetCurveRefresh","qrConfirm","qrToggleTopup","removeCondNode","removeChoreTag","renderChoreTagSuggest","renameCollection","renameDomain","renameShopCategory","renderQuickPreview","resetChoreConfig","requestModalClose","resolveDomainChange","restoreAffair","restoreChore","retryLoadStorage","runStagePreset","saveBudgetCategory","setAffairCurve","setChoreTagFilter","setLedgerFilter","setPresetCurve","showChartTip","syncBudgetAnchorVisibility","toggleAffairAch","toggleAffairDone","toggleAffairMenu","toggleAffairView","toggleAffairZone","toggleAssetEnabled","toggleChartSeries","toggleChoreArchivedZone","toggleChoreDone","toggleChoreDoneZone","toggleCollapse","toggleInline","toggleLedgerDay","toggleLedgerDetail","toggleLedgerShadowFilter","toggleMajor","togglePresetAch","toggleScoreType","toggleShadowList","toggleStageParam","toggleTheme","toggleTrendMode","toggleAffairAcc","toggleAcc","unarchiveAssetDef","undoConversion","undoAffairDelete","dismissAffairDeleteUndo","undoChoreDelete","dismissChoreDeleteUndo","undoAssetDelete","dismissAssetDeleteUndo","undoLog","unlockTask","useTaskExemption","openFlowModal","closeFlowModal","handleFlowSave","flowTriggerChanged","flowCondModeChange","flowStepAtomChanged","flowStepParamChanged","flowStepMove","flowStepDelete","flowAddStep","flowAddBranch","toggleFlowEnabled","dryRunFlow","executeFlow","delFlow","delCurrentFlow","undoFlowRunUI","flowStepSplitChanged","flowSwitchToAdvanced"];
+const __HANDLERS__ = ["addAffairFromInput","addChoreFromInput","addChoreTag","addCollection","addCondGroup","addCondItem","addDomain","addShopCategory","advanceAffairStep","affairAccSummaryRefresh","affairAddStep","affairCalShift","affairConvertToChore","affairCurveInput","affairCurveRefresh","affairMoveStep","affairRemoveStep","affairSelectDay","affairStepDelegateExisting","affairStepDelegateNew","affairStepUndelegate","affairStepInput","affairStepTime","affairToChore","affairUndoAction","applyAffairPreset","applyStagePreset","archiveAssetDef","attemptRecovery","bankUndoRun","budgetAmountCancel","budgetAmountConfirm","budgetAmountInput","budgetBindingModeChange","budCondModeChange","budRuleAccountChanged","budRuleAdd","budRuleDelete","budRuleDoneWhen","budRuleEditWhen","budRuleKindChanged","budRuleModeChanged","budRuleMove","buyProduct","cancelAffairDelete","cancelDomainChange","changeGroupMode","changeSoldoutCat","checkIn","choreCfgInputPreview","choreCycleToggle","choreConvertFromModal","choreUndoConversionFromModal","clearDataResults","clearEverything","clearLedgerFilter","closeAffairMenu","closeAffairModal","closeModal","commitCondOp","completeAffair","completeAffairStep","confirmAffairDelete","confirmCondDays","confirmDelAch","confirmDelBudgetCategory","confirmDelProd","confirmDelTask","confirmReverseBudgetEntry","confirmReverseRefundEntry","delAffair","delAssetDef","delChore","dismissAffairDeleteUndo","delCollection","delDomain","delMetric","delPreset","delShopCategory","dismissBudgetAnchorNotice","dismissPersistNotice","editCondValue","exportAIBrief","exportData","filterByDomain","focusLedgerLink","goTab","handleAssetSave","hideChartTip","importData","importDataFromPicker","installApp","jumpToAgendaItem","manualAdjustBalance","openAssetAdjustModal","confirmAssetAdjust","onProdBudgetChange","onProdAssetPriceChange","onProdKindChange","onProdGateModeChange","onProdTierChange","onStageEnabled","onStageInput","openAchModal","openAffairModal","openAffairPlanModal","openAssetModal","openBudgetCatModal","openChoreConfigModal","openChoreModal","openCondMetricPanel","openCondOpPanel","openMetricModal","openModal","openPresetModal","openProdModal","openQuickRecordModal","openTaskModal","pickCondAggregate","pickCondAsset","pickCondBudgetCat","pickCondDomain","pickCondEntity","pickCondEntityKind","pickCondMetric","pickCondMilestone","pickCondNewFilter","pickCondRange","pickCondTargetType","pickCondTag","pickCondTask","pickChoreTag","presetCurveInput","presetCurveRefresh","qrConfirm","qrToggleTopup","removeCondNode","removeChoreTag","renderChoreTagSuggest","renameCollection","renameDomain","renameShopCategory","renderQuickPreview","resetChoreConfig","requestModalClose","resolveDomainChange","restoreAffair","restoreChore","retryLoadStorage","runStagePreset","startFreshArchive","saveBudgetCategory","setAffairCurve","setChoreTagFilter","setLedgerFilter","setPresetCurve","showChartTip","syncBudgetAnchorVisibility","toggleAffairAch","toggleAffairDone","toggleAffairMenu","toggleAffairView","toggleAffairZone","toggleAssetEnabled","toggleChartSeries","toggleChoreArchivedZone","toggleChoreDone","toggleChoreDoneZone","toggleCollapse","toggleInline","toggleLedgerDay","toggleLedgerDetail","toggleLedgerShadowFilter","toggleMajor","togglePresetAch","toggleScoreType","toggleShadowList","toggleStageParam","toggleTheme","toggleTrendMode","toggleAffairAcc","toggleAcc","unarchiveAssetDef","undoConversion","undoAffairDelete","dismissAffairDeleteUndo","undoChoreDelete","dismissChoreDeleteUndo","undoAssetDelete","dismissAssetDeleteUndo","undoLog","unlockTask","useTaskExemption","openFlowModal","closeFlowModal","handleFlowSave","flowTriggerChanged","flowCondModeChange","flowStepAtomChanged","flowStepParamChanged","flowStepMove","flowStepDelete","flowAddStep","flowAddBranch","toggleFlowEnabled","dryRunFlow","executeFlow","delFlow","delCurrentFlow","undoFlowRunUI","flowStepSplitChanged","flowSwitchToAdvanced",
+"openScorecardEditor","openScorecardNew","scorecardAddRow","scorecardRemoveRow","scorecardRowChanged","saveScorecard","scorecardSwitch","toggleScorecardBackfill"];
 __HANDLERS__.forEach(function(name){
   const fn = __ALL__[name];
   if (typeof fn === 'function') window[name] = fn;
   else console.warn('[main] 内联事件处理器缺失：' + name);
 });
+
+// ===== AI 透明层通道 =====
+// 同一份序列化（ai-view 的 aiSerialize）同时服务浏览器代理、JSON 导出与未来的 MCP；
+// 这里只做挂载，不另写一套投影。零写入，读的是实时 state。
+window.__ai = {
+  schema: 'ai.layer/1',
+  brief: aiBrief,
+  json: aiBriefJSON,
+  entities: aiEntities,
+  entitiesJSON: function (opts) { return aiSerialize(aiEntities(opts)); },
+  why: aiWhy,
+  whyJSON: function (opts) { return aiSerialize(aiWhy(opts)); },
+  serialize: aiSerialize,
+};
 
 // ===== 启动：原先散落在模块顶层的副作用，按原顺序执行 =====
 initTheme();

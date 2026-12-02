@@ -279,3 +279,131 @@ describe('旧存档：不回头重算', () => {
     expect(api.choreDoneNow(c)).toBe(true);
   });
 });
+
+describe('取消勾选不重复发放（结算证据保留）', () => {
+  function seedCyclic() {
+    seed([{
+      id: 'c1', name: '每日', done: false, doneAt: null, plannedAt: null, createdAt: at(10),
+      settled: false, freshDays: null, decayKey: null,
+      cycle: { unit: 'day', interval: 1, anchor: at(10), nextDue: at(10), lastDue: 0 }, history: [],
+    }]);
+    api.patchState(s => { s.choreConfig = Object.assign({}, s.choreConfig, { batchN: 1, batchY: 5 }); });
+  }
+  function seedOneOff(batchN) {
+    seed([{
+      id: 'o1', name: '一次性', done: false, doneAt: null, plannedAt: null, createdAt: at(10),
+      settled: false, freshDays: null, decayKey: null,
+    }]);
+    api.patchState(s => { s.choreConfig = Object.assign({}, s.choreConfig, { batchN: batchN || 1, batchY: 5 }); });
+  }
+  const toastTexts = () => globalThis.document.getElementById('toastWrap').children.map(x => x.textContent).join('|');
+  const clearToasts = () => { globalThis.document.getElementById('toastWrap').children.length = 0; };
+
+  it('结算 → 取消勾选 → 重新勾选：只发一次，作废条继续占住该 due', () => {
+    seedCyclic();
+    api.toggleChoreDone('c1');
+    expect(api.getState().scores.vitality).toBe(105);
+
+    api.toggleChoreDone('c1'); // 取消：保留已结算证据并作废
+    let c = chore('c1');
+    expect(c.history).toHaveLength(1);
+    expect(c.history[0]).toMatchObject({ due: at(10), settled: true, voided: true });
+    expect(api.choreSettlePool()).toHaveLength(0);
+
+    api.toggleChoreDone('c1'); // 重新勾选
+    c = chore('c1');
+    expect(api.getState().scores.vitality).toBe(105); // 关键：不再发第二次
+    expect(c.history).toHaveLength(2);
+    expect(c.history[1]).toMatchObject({ due: at(10), settled: false });
+    expect(c.history[1].voided).toBeUndefined();
+    expect(api.choreSettlePool()).toHaveLength(0); // 作废条占位，重勾条目不入池
+  });
+
+  it('一次性杂事与循环杂事行为一致：取消后重勾都不再发', () => {
+    seedCyclic();
+    api.toggleChoreDone('c1');
+    api.toggleChoreDone('c1');
+    api.toggleChoreDone('c1');
+    expect(api.getState().scores.vitality).toBe(105);
+
+    seedOneOff();
+    api.toggleChoreDone('o1');
+    expect(api.getState().scores.vitality).toBe(105);
+    api.toggleChoreDone('o1');
+    api.toggleChoreDone('o1');
+    expect(api.getState().scores.vitality).toBe(105);
+    expect(api.choreSettlePool()).toHaveLength(0);
+  });
+
+  it('作废条不进池，也不会被归一化丢弃；同一 due 的新记录同样被占位', () => {
+    seed([{
+      id: 'v1', name: '已作废', done: false, doneAt: null, plannedAt: null, createdAt: at(10),
+      settled: true, freshDays: null, decayKey: null,
+      cycle: { unit: 'day', interval: 1, anchor: at(10), nextDue: at(10), lastDue: 0 },
+      history: [{ ts: at(10), due: at(10), settled: true, voided: true, tags: [] }],
+    }]);
+    expect(api.choreSettlePool()).toHaveLength(0);
+
+    api.patchState(s => { s.chores[0].history.push({ ts: at(10, 13), due: at(10), settled: false, tags: [] }); });
+    expect(api.choreSettlePool()).toHaveLength(0);
+
+    const norm = api.normalizeChoreHistory([{ ts: at(10), due: at(10), settled: true, voided: true }]);
+    expect(norm[0].voided).toBe(true);
+  });
+
+  it('旧存档没有 voided 按未作废读入；有 voided 的往返稳定', () => {
+    const raw = api.defaults();
+    raw.chores = [
+      { id: 'old', name: '旧', history: [{ ts: at(1, 10), due: at(1), settled: true, tags: [] }] },
+      { id: 'new', name: '新', history: [{ ts: at(2, 10), due: at(2), settled: true, voided: true, tags: [] }] },
+    ];
+    const parsed = api.parseState(JSON.stringify(raw));
+    const old = parsed.chores.find(c => c.id === 'old');
+    expect(old.history).toEqual([{ ts: at(1, 10), due: at(1), settled: true, tags: [] }]);
+    expect(old.history[0].voided).toBeUndefined();
+    const nw = parsed.chores.find(c => c.id === 'new');
+    expect(nw.history[0].voided).toBe(true);
+
+    const twice = api.parseState(JSON.stringify(parsed));
+    expect(twice.chores.find(c => c.id === 'old').history).toEqual(old.history);
+    expect(twice.chores.find(c => c.id === 'new').history).toEqual(nw.history);
+  });
+
+  it('取消已结算的完成时明确提示「本期不再重复发放」', () => {
+    seedCyclic();
+    api.toggleChoreDone('c1');
+    clearToasts();
+    api.toggleChoreDone('c1');
+    expect(toastTexts()).toContain('本次完成已计入结算，取消后本期不再重复发放');
+  });
+
+  it('取消未结算的完成不提示（本期还没发放）', () => {
+    seedOneOff(5);
+    api.toggleChoreDone('o1');
+    clearToasts();
+    api.toggleChoreDone('o1');
+    expect(toastTexts()).not.toContain('本次完成已计入结算');
+  });
+
+  it('连续取消不会作废两条：重勾后再取消只弹掉未结算那条', () => {
+    seedCyclic();
+    api.toggleChoreDone('c1'); // 勾选并结算
+    api.toggleChoreDone('c1'); // 取消：作废
+    api.toggleChoreDone('c1'); // 重新勾选：新的未结算条
+    api.toggleChoreDone('c1'); // 再取消：弹掉未结算条
+
+    const c = chore('c1');
+    expect(c.history).toHaveLength(1);
+    expect(c.history.filter(e => e.voided === true)).toHaveLength(1);
+    expect(c.cycle.nextDue).toBe(at(10));
+    expect(c.cycle.lastDue).toBe(0); // 作废条不算“上一期已完成”
+    expect(api.getState().scores.vitality).toBe(105);
+    expect(api.choreSettlePool()).toHaveLength(0);
+
+    // 直接再调一次取消：仍然只有一条作废
+    api.choreUndoCompletion(api.getLive().chores[0]);
+    const live = api.getLive().chores[0];
+    expect(live.history).toHaveLength(1);
+    expect(live.history.filter(e => e.voided === true)).toHaveLength(1);
+  });
+});

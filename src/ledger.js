@@ -1,10 +1,9 @@
-import { AUDIT_MAX, LOG_MAX } from './constants.js';
+import { LOG_MAX } from './constants.js';
 import { save } from './persist.js';
-import { defaultWatermark, round2, clone, now, splitCents, uid, logAmt, getTaskDomainIds } from './pure.js';
+import { round2, clone, now, splitCents, uid, logAmt, getTaskDomainIds } from './pure.js';
 import { render } from './render.js';
 import { setState, state } from './state.js';
 import { attachAgg, detachAgg, noteEvicted, noteInvisible, reaggEntry, rebuildStats, shadowLabel, shadowPush } from './stats.js';
-import { totalProgress } from './utils.js';
 
 // 撤销实现由 undo.js 在模块加载时注入（见文件末尾 setReverseHandler）。
 // 这样账务引擎不需要 import undo，避免 ledger ↔ undo 循环；调用时机仍在运行时，
@@ -19,7 +18,7 @@ function setReverseHandler(fn) { _reverseHandler = fn; }
 // 精度口径由调用方决定，引擎不做 round2。
 const Ledger=(function(){
   let tx=null;
-  const policies={beforeSpend:[],beforePurchase:[],afterPost:[],onTxnEnd:[]};
+  const policies={beforeSpend:[],beforePurchase:[],afterPost:[]};
 
   // 记录统一入栈（全文件唯一写入口）：最新的在最前，超过上限原地截断（不复制整表）
   // 截断掉的旧流水其账户贡献转入 ext.stats.evicted，保证“余额 vs 流水”在裁剪后仍可精确对账
@@ -50,21 +49,12 @@ const Ledger=(function(){
     state.logs=kept;
     return state.logs;
   }
-  // 事务快照：排除 ext.audit（审计只追加、不参与回滚）
-  // 回滚时把原审计数组接回，并保留失败事务产生的审计记录（尝试痕迹）
+  // 事务快照：整份 state 深拷贝，回滚时原样接回
   function snapshotState(){
-    const copy=Object.assign({},state);
-    if(copy.ext)copy.ext=Object.assign({},copy.ext,{audit:[]});
-    return clone(copy);
+    return clone(state);
   }
-  function restoreState(snap,attemptedAudit){
-    const aud=(state.ext&&state.ext.audit)?state.ext.audit:[];
+  function restoreState(snap){
     setState(snap);
-    if(!state.ext)return;
-    state.ext.audit=aud;
-    if(attemptedAudit&&attemptedAudit.length){
-      state.ext.audit=(state.ext.audit||[]).concat(attemptedAudit).slice(-AUDIT_MAX);
-    }
   }
 
   function fail(code,info){const e=new Error(code);e.__txn=true;e.code=code;e.info=info||{};throw e;}
@@ -80,23 +70,6 @@ const Ledger=(function(){
       return{get:function(){return state.cards[cid]||0;},set:function(v){state.cards[cid]=v;},st:'card',dom:''};
     }
     fail('INVALID_ACCOUNT',{account:key});
-  }
-  function audit(rec){
-    if(!tx||!state.ext||state.ext.features&&state.ext.features.audit===false)return;
-    tx.audit.push(rec);
-  }
-  function noteWatermark(key,after){
-    if(!state.ext||!state.ext.watermarks)return;
-    const w=state.ext.watermarks;
-    if(key==='vitality'||key==='achievement'){
-      if(after>w[key].best)w[key]={best:after,at:now()};
-      return;
-    }
-    if(key.indexOf('progress:')===0){
-      const did=key.slice(9);
-      const cur=w.progress[did]||defaultWatermark();
-      if(after>cur.best)w.progress[did]={best:after,at:now()};
-    }
   }
   function pickExtra(reason){
     const o={};
@@ -167,8 +140,6 @@ const Ledger=(function(){
         shadowPush(Object.assign({id:uid(),ts:now(),acct:op.from,delta:-amt,before:beforeA,after:beforeA-amt,src:reason.src||'',label:lb},shadowCardMetaOf(op.from,op,reason)));
         shadowPush(Object.assign({id:uid(),ts:now(),acct:op.to,delta:amt,before:beforeB,after:beforeB+amt,src:reason.src||'',label:lb},shadowCardMetaOf(op.to,op,reason)));
       }
-      audit({id:entry?entry.id:uid(),ts:now(),txn:tx.label,op:'transfer',from:op.from,to:op.to,delta:amt,src:reason.src||''});
-      noteWatermark(op.to,beforeB+amt);
       return {ok:true,entryId:entry?entry.id:null,before:beforeA,after:beforeA-amt};
     }
     const acct=accountInfo(op.account);
@@ -192,8 +163,6 @@ const Ledger=(function(){
     }
     const entry=writeEntry(op,acct,delta,reason);
     attachAgg(entry);
-    audit({id:entry?entry.id:uid(),ts:now(),txn:tx.label,op:op.op,acct:op.account,delta:delta,before:before,after:after,visible:op.visible!==false,src:reason.src||''});
-    noteWatermark(op.account,after);
     if(policies.afterPost.length){
       policies.afterPost.forEach(function(p){
         try{p.fn({entry:entry,account:op.account,before:before,after:after,txn:tx});}catch(e){console.warn('policy failed',p.name,e);}
@@ -248,12 +217,10 @@ const Ledger=(function(){
       });
     }
     const entry=writeEntry(op,{st:op.st||'vitality',dom:''},total,reason);
-    // 分配明细落盘在流水自身，撤销时按原比例逐领域退回（不依赖 ext.audit）
+    // 分配明细落盘在流水自身，撤销时按原比例逐领域退回
     if(entry&&domainSplits.length)entry.splits=domainSplits;
     // 统计计数在分配明细落盘后再折叠，保证按领域分摊口径与流水一致
     attachAgg(entry);
-    audit({id:entry?entry.id:uid(),ts:now(),txn:tx.label,op:'splits',accounts:Object.keys(beforeOf),delta:total,visible:op.visible!==false,src:reason.src||''});
-    Object.keys(beforeOf).forEach(function(k){noteWatermark(k,Number(accountInfo(k).get())||0);});
     return {ok:true,entryId:entry?entry.id:null,accounts:Object.keys(beforeOf)};
   }
   // txn 选项：save==='none' 跳过落盘，其它值（含 undefined）统一走 save()（200ms 防抖写盘）；
@@ -262,39 +229,27 @@ const Ledger=(function(){
     opts=opts||{};
     if(tx){return {ok:true,value:fn(tx),nested:true};}
     const snap=(opts.snapshot===false)?null:snapshotState();
-    tx={label:opts.label||'',accounts:new Set(),domains:{},audit:[],idem:{}};
+    tx={label:opts.label||'',accounts:new Set(),domains:{},idem:{}};
     let value,error=null;
     try{value=fn(tx);}
     catch(e){
       if(e&&e.__txn){error={code:e.code||'ABORTED',message:e.message,info:e.info||{}};}
-      else{const attempted=tx?tx.audit:null;if(snap)restoreState(snap,attempted);tx=null;throw e;}
+      else{if(snap)restoreState(snap);tx=null;throw e;}
     }
     if(error){
-      if(snap)restoreState(snap,tx.audit);
+      if(snap)restoreState(snap);
       tx=null;
       return {ok:false,error:error};
     }
     const accounts=Array.from(tx.accounts);
     try{
-      if(tx.audit.length){
-        state.ext.audit=(state.ext.audit||[]).concat(tx.audit).slice(-AUDIT_MAX);
-      }
       state.ext.stats.updatedAt=now();
-      if(accounts.some(function(k){return k.indexOf('progress:')===0;})){
-        const tp=totalProgress();
-        if(tp>state.ext.watermarks.totalProgress.best)state.ext.watermarks.totalProgress={best:tp,at:now()};
-      }
     }catch(e){}
     const domains=Object.keys(tx.domains);
-    const entries=tx.audit.map(function(a){return a.id;});
-    const label=tx.label;
     tx=null;
-    if(policies.onTxnEnd.length){
-      policies.onTxnEnd.forEach(function(p){try{p.fn({ok:true,label:label,accounts:accounts,entries:entries});}catch(e){console.warn('policy failed',p.name,e);}});
-    }
     if(opts.save!=='none')save();
     if(opts.render!==false)render();
-    return {ok:true,value:value,accounts:accounts,domains:domains,entries:entries};
+    return {ok:true,value:value,accounts:accounts,domains:domains};
   }
   function grant(account,amount,reason,opts){
     return post(Object.assign({op:'grant',account:account,delta:amount,reason:reason},opts||{}));
@@ -313,7 +268,6 @@ const Ledger=(function(){
       o=o||{};
       const loan={id:o.id||uid(),amount:Number(o.amount)||0,debtRate:Number(o.debtRate)||0,currency:o.currency||'vitality',productId:o.productId||'',productName:o.productName||'',date:o.date||now(),lastInterestAt:o.lastInterestAt||o.date||now()};
       state.loans.push(loan);
-      audit({id:uid(),ts:now(),txn:tx?tx.label:'',op:'liability-open',liability:loan.id,delta:loan.amount,src:(o.reason&&o.reason.src)||''});
       return loan;
     },
     mutate:function(id,factor,reason){
@@ -322,15 +276,12 @@ const Ledger=(function(){
       const before=l.amount;
       // 复利/计息结果统一保留两位，避免本金出现 123.45000000000002 这类尾巴
       l.amount=round2(typeof factor==='function'?factor(before):(Number(factor)||0));
-      audit({id:uid(),ts:now(),txn:tx?tx.label:'',op:'liability-mutate',liability:id,delta:l.amount-before,before:before,after:l.amount,visible:false,src:(reason&&reason.src)||''});
       return l;
     },
     close:function(id,reason){
       const i=state.loans.findIndex(function(x){return x.id===id;});
       if(i<0)return false;
-      const l=state.loans[i];
       state.loans.splice(i,1);
-      audit({id:uid(),ts:now(),txn:tx?tx.label:'',op:'liability-close',liability:id,amount:l.amount,src:(reason&&reason.src)||''});
       return true;
     }
   };

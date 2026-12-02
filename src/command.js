@@ -10,7 +10,7 @@ import { toast } from './toast.js';
 //   - 统一开 Ledger.txn（nested 时直接复用外层事务，不重复快照）；
 //   - run 里只做纯状态与账务写入，通过返回值描述要给用户的提示；
 //   - 成功才 save()/render()，失败统一回滚并只提示一次。
-// Ledger.txn 本身不改：它已经负责快照、还原、audit 与统计折叠。
+// Ledger.txn 本身不改：它已经负责快照、还原与统计折叠。
 
 function abort(code, reason) {
   const e = new Error(code);
@@ -34,7 +34,7 @@ function failMessage(o, e) {
 }
 
 // opts:
-//   label       事务标签（写入 audit）
+//   label       事务标签
 //   run(tx)     事务体；返回 {ok:true,...} 或 {ok:false,reason,code}
 //   reject      run 之前就拒绝的动作（未开事务，只提示）
 //   failText    失败文案；可传函数 (error) => string

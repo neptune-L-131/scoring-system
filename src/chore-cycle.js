@@ -9,6 +9,7 @@
 //     nextDue 下一次到期日；完成时推进到严格晚于完成日的下一个格点
 //     lastDue 最近一次被完成所满足的到期日（0 表示还没有完成记录）
 //   c.history = [{ ts:完成时刻, due:这次完成满足的到期日(一次性为 0), settled:是否已进批次,
+//                  voided:取消勾选时该条已结算的作废标记(仍占着同一个 due 的结算资格；省略即未作废),
 //                  tags:完成时刻的情境快照(旧条目可能缺失) }]
 //
 // 语义（用户已拍板）：
@@ -42,6 +43,7 @@ function normalizeChoreCycle(raw) {
 // 完成历史守卫：非数组视为“没有历史”（返回 null，调用方不写回）；坏条目丢弃。
 // tags 只在原本是数组时保留（空数组是有效快照）；键存在但形状非法时记为 []，
 // 以区别于“旧条目根本没有 tags 键”，避免读档时被误反填。
+// voided 只在为 true 时保留：旧存档没有该键 = 未作废，避免读档时凭空补字段改变旧数据形状。
 function normalizeChoreHistory(list) {
   if (!Array.isArray(list)) return null;
   const out = [];
@@ -50,6 +52,7 @@ function normalizeChoreHistory(list) {
     const ts = Number(e.ts);
     if (!isFinite(ts) || ts <= 0) return;
     const item = { ts: ts, due: toDayTs(e.due), settled: e.settled === true };
+    if (e.voided === true) item.voided = true;
     if (Array.isArray(e.tags)) item.tags = normalizeChoreTags(e.tags);
     else if ('tags' in e) item.tags = [];
     out.push(item);
@@ -150,17 +153,28 @@ function choreMarkCompletion(c, ts) {
   return true;
 }
 
-// 取消最近一次完成：弹出 history 末条，循环杂事把 nextDue 退回该条的到期日。
+// 取消最近一次完成：
+// - 未结算：直接弹出 history 末条（与旧行为一致，不留痕迹）。
+// - 已结算：保留该条并打 voided。活力点只增不回收，若删掉这条证据，重新勾选会让同一个
+//   due 再次进入结算池、重复发放；作废条继续占住该 due 的结算资格，使「本期已用掉」。
+// 循环杂事无论哪种都把 nextDue 退回该条的到期日；lastDue 只回退到上一条“真正完成”
+// （作废条不算完成），避免把已取消的周期误判为已完成。
 function choreUndoCompletion(c) {
   if (!c) return false;
   const cy = choreCycleOf(c);
   const hist = Array.isArray(c.history) ? c.history : null;
   const last = (hist && hist.length) ? hist[hist.length - 1] : null;
-  if (hist && last) hist.pop();
+  const keepVoided = !!(cy && last && last.settled === true);
+  if (hist && last && !keepVoided) hist.pop();
+  if (keepVoided) last.voided = true;
   if (cy && last && Number(last.due) > 0) {
     cy.nextDue = dayStart(Number(last.due));
-    const prev = (hist && hist.length) ? hist[hist.length - 1] : null;
-    cy.lastDue = (prev && Number(prev.due) > 0) ? dayStart(Number(prev.due)) : 0;
+    let prev = null;
+    for (let i = (keepVoided ? hist.length - 2 : hist.length - 1); i >= 0; i -= 1) {
+      const e = hist[i];
+      if (e && Number(e.due) > 0 && e.voided !== true) { prev = e; break; }
+    }
+    cy.lastDue = prev ? dayStart(Number(prev.due)) : 0;
     c.cycle = cy;
     // settled 镜像同步回“剩余历史是否全部结算”
     c.settled = !!hist && hist.length > 0 && hist.every(function (e) { return !e || e.settled === true; });

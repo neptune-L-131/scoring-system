@@ -13,12 +13,13 @@ import {
 import { registerFlowDueProcessor } from './flow-scheduler.js';
 import { FLOW_ATOMS, assetPeriodKeyOf, runFlowAtom } from './flow-atoms.js';
 import { BudgetEngine } from './budget.js';
-import { evalCondition } from './cond-eval.js';
+import { evalCondition, evalConditionDetail } from './cond-eval.js';
 import { EVENT_KINDS } from './events.js';
 import { Ledger } from './ledger.js';
 import { save } from './persist.js';
 import { isEntityPointMetric, isPointMetric, now, periodKey, uid } from './pure.js';
 import { getState, setState, state } from './state.js';
+import { recordFlowTrace, removeFlowTraces } from './trace.js';
 
 const STEP_ID_RE = /^[a-z][a-z0-9_]{0,15}$/;
 const STEP_FIELDS = ['id', 'atom', 'params', 'when', 'as', 'kind', 'then', 'else'];
@@ -597,6 +598,16 @@ function execute(flow, plan, meta) {
       trigger: meta.trigger, childLogIds: ctx.stepLogIds.slice(),
     });
     writeRunRecord(flow, ctx, journalEntry && journalEntry.id, deltas, journal);
+    // 判定留痕：与本次运行同事务写入。条件叶子是「求值当时」的值（点态指标事后不可复算），
+    // 撤销整单时由 removeFlowTraces 一并移除（见 applyUndoWrites）。
+    if (meta.cond) {
+      recordFlowTrace({
+        flow: flow, cond: meta.cond, runId: runId, runKey: meta.runKey,
+        // 判定时刻用条件求值的 ts（判断「当时」发生了什么），不是落盘时的墙钟
+        trigger: meta.trigger, ts: Number(meta.ts) || ctx.startedAt,
+        totals: ctx.totals, ledgerId: journalEntry && journalEntry.id,
+      });
+    }
     if (meta.trigger === 'period') {
       flow.lastRun = meta.runKey;
       state.ext.assetMeters.idem[meta.runKey] = { flowId: flow.id, runId: runId, at: now() };
@@ -687,8 +698,13 @@ function runFlowCore(flowId, opts, inTxn) {
     budgetCtx: BudgetEngine.activityContext(ts),
   };
   let condOk = false;
+  let condDetail = null;
   try {
-    condOk = evalCondition(Object.assign({}, actLike, { condition: compiled.plan.condition }), ts);
+    const act = Object.assign({}, actLike, { condition: compiled.plan.condition });
+    // 详情求值与 evalCondition 同构（不短路、同一套叶子求值），pass 与旧路径逐位一致；
+    // 多出来的是每个叶子当时的取值，用于留痕与 why.rule。
+    condDetail = evalConditionDetail(act, ts);
+    condOk = condDetail.pass;
   } catch (e) {
     return { ok: false, error: { code: 'FLOW_CONDITION_ERROR', message: e && e.message } };
   }
@@ -712,6 +728,7 @@ function runFlowCore(flowId, opts, inTxn) {
     return execute(flow, compiled.plan, {
       trigger: trigger, ts: ts, runKey: runKey, period: period, actLike: actLike, inputs: inputs,
       eventKey: eventKey, orderId: opts.orderId || '', productId: opts.productId || '',
+      cond: condDetail,
     });
   } finally {
     _active.delete(flow.id);
@@ -1294,6 +1311,8 @@ function applyUndoWrites(rec, journal, ctx) {
   }
   // 资产计量回到执行前（前置扫描已保证没有跨期）
   restoreAssetMeters(journal, ctx);
+  // 判定留痕是本次运行的影子记录：撤销 = 回到运行前，所以一并移除。
+  removeFlowTraces(rec.id || '');
   // status 最后写
   rec.status = 'reversed';
   rec.reversedAt = now();

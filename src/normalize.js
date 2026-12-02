@@ -2,16 +2,17 @@ import { normalizeAffairStepRefs } from './affair-steps.js';
 import { normalizeCondition } from './cond-model.js';
 import { gateConditionOf } from './cond-model.js';
 import { normalizeBudgetBinding, normalizeBudgetRef } from './budget-binding.js';
-import { ACTIVITY_MAX_DAYS, ASSET_VERSION, AUDIT_MAX, BUDGET_LEDGER_MAX, BUDGET_PERIOD_KEEP, BUDGET_RULE_KINDS, FLOW_MAX_STEPS, FLOW_RUN_KEEP, FLOW_VERSION, LOG_MAX, PROD_TIERS, PRODUCT_EXEC_MAX_PER_PERIOD, REVERSED_LOG_KEEP, SCHEMA_VERSION, SHADOW_MAX, STATS_ENTITY_MAPS, STATS_KEEP_DAYS, STATS_SCALARS } from './constants.js';
+import { ACTIVITY_MAX_DAYS, ASSET_VERSION, BUDGET_LEDGER_MAX, BUDGET_PERIOD_KEEP, BUDGET_RULE_KINDS, FLOW_MAX_STEPS, FLOW_RUN_KEEP, FLOW_VERSION, LOG_MAX, PROD_TIERS, PRODUCT_EXEC_MAX_PER_PERIOD, REVERSED_LOG_KEEP, SCHEMA_VERSION, SHADOW_MAX, STATS_ENTITY_MAPS, STATS_KEEP_DAYS, STATS_SCALARS } from './constants.js';
 import { defaultAssetDefs, defaultBudgetsState, defaultProductGate, migrateChore, normalizeChoreConfig, tierCurrency, defaults } from './defaults.js';
 import { normalizeChoreOrder, reconcileChoreOrder, normalizeChoreTags } from './chore-list.js';
 import { normalizeExecBuys } from './exec-quota.js';
 import { budgetBounds, periodKey, migrateAffair, esc, now, uid, toNum, toTs, asArray, dateKeyOffset, round2, validAssetCat, isCurrencyCode } from './pure.js';
 import { emptyAccountSums } from './stats.js';
 import { normalizeEventStore, EVENT_KINDS } from './events.js';
-import { totalProgress } from './utils.js';
-import { _persistBlocked, setPersistBlocked } from './persist-state.js';
-export { _persistBlocked, setPersistBlocked };
+import { normalizeTraces } from './trace.js';
+import { normalizeScorecards } from './score.js';
+import { _persistBlocked, getLoadVerdict, persistBlocked, resolveLoadVerdict, setLoadVerdict, setPersistBlocked } from './persist-state.js';
+export { _persistBlocked, setPersistBlocked, setLoadVerdict, getLoadVerdict, persistBlocked, resolveLoadVerdict };
 
 // 由 app.js 按功能拆分（第五轮可维护性重构），行为不变。
 
@@ -471,10 +472,6 @@ function normalizeFlowRuns(x){
   });
   return out;
 }
-function normalizeWatermark(w){
-  w=w&&typeof w==='object'?w:{};
-  return{best:toNum(w.best),at:toTs(w.at)};
-}
 // ===== 现实预算归一（非法值守卫）=====
 function normalizeBudgetSettings(s){
   s=s&&typeof s==='object'&&!Array.isArray(s)?s:{};
@@ -532,7 +529,6 @@ function normalizeBudgetCategory(c,ctx){
     id:String(c.id||uid()),
     name:String(c.name||'未命名分类').slice(0,40),
     enabled:c.enabled!==false,
-    archived:!!c.archived,
     cycle:cycle,
     anchor:Math.min(7,Math.max(1,Math.round(toNum(c.anchor,1)))),
     limit:Math.max(0,toNum(c.limit,0)),
@@ -708,7 +704,6 @@ function normalizeProductExec(raw){
 function normalizeExt(x,ctx){
   x=x&&typeof x==='object'?x:{};
   const s=x.stats&&typeof x.stats==='object'?x.stats:{};
-  const wm=x.watermarks&&typeof x.watermarks==='object'?x.watermarks:{};
   const out={
     stats:{
       lifetimeVitalityIn:toNum(s.lifetimeVitalityIn),
@@ -727,18 +722,10 @@ function normalizeExt(x,ctx){
       evicted:normalizeAccountSums(s.evicted),
       updatedAt:toTs(s.updatedAt)
     },
-    watermarks:{
-      vitality:normalizeWatermark(wm.vitality),
-      achievement:normalizeWatermark(wm.achievement),
-      totalProgress:normalizeWatermark(wm.totalProgress),
-      progress:{}
-    },
     budgets:normalizeBudgets(x.budgets,ctx),
-    audit:asArray(x.audit).filter(Boolean).slice(-AUDIT_MAX),
     activity:normalizeActivityIndex(x.activity),
     achievementCounted:normalizeAchievementCounted(x.achievementCounted),
     shadow:asArray(x.shadow).filter(Boolean).slice(0,SHADOW_MAX),
-    features:{audit:(x.features&&x.features.audit!==false)},
     // 阶段 4 运行层：缺省即空结构，旧存档读入后行为不变
     assetMeters:normalizeAssetMeters(x.assetMeters),
     flowRuns:normalizeFlowRuns(x.flowRuns),
@@ -747,10 +734,13 @@ function normalizeExt(x,ctx){
     // 阶段 5 事件触发：事件记录与派发留痕
     events:normalizeEventStore(x.events),
     // 撤销留痕：旧存档缺省为空；只保留带 id 的只读副本，独立上限
-    reversedLogs:asArray(x.reversedLogs).filter(function(l){return l&&l.id;}).slice(0,REVERSED_LOG_KEEP)
+    reversedLogs:asArray(x.reversedLogs).filter(function(l){return l&&l.id;}).slice(0,REVERSED_LOG_KEEP),
+    // 判定留痕：旧存档缺省为空；写入侧与读档侧共用 trace.js 的同一形状，保证读回逐字等价
+    traces:normalizeTraces(x.traces)
   };
-  const pr=wm.progress&&typeof wm.progress==='object'?wm.progress:{};
-  Object.keys(pr).forEach(function(k){out.watermarks.progress[k]=normalizeWatermark(pr[k]);});
+  // 记分卡：旧存档没有这个键就保持「不存在」——默认 rev0 由 score.js 隐式提供。
+  // 这样引入记分卡不会改动空库的 state 字节（L0 的 stateDigest 与以前逐字相同）。
+  if(x.scorecards)out.scorecards=normalizeScorecards(x.scorecards);
   return out;
 }
 // 只接受当前 schema：低版本存档不再逐版本迁移，统一交给 normalizeXxx 的形状守卫补默认值；
@@ -765,21 +755,26 @@ function applyMigrations(p){
   p.schema={v:SCHEMA_VERSION,migratedAt:now()};
   return true;
 }
-function parseState(raw){
+function parseState(raw, opts){
+  // probe：解析「候选内容」（导入 / 恢复备份 / 重试读取）时只报告问题，不改写盘门闩，
+  // 避免一次失败的候选解析把当前仍在使用的存档锁死。
+  const probe=!!(opts&&opts.probe);
   // 每次解析都是独立一次读档：先归零上一次的结果，避免失败状态残留到下一次成功解析
   loadIssue=null;
+  // 读档不干净的每个出口都同时落下写盘结论：默认库绝不能被任何后续保存写回存档
+  function note(issue){loadIssue=issue;if(!probe)setLoadVerdict(issue);}
   if(!raw)return defaults();
   let p;
   try{
     p=JSON.parse(raw);
   }catch(e1){
     p=salvageJSON(raw);
-    if(!p){loadIssue={type:'corrupt'};return defaults();}
-    loadIssue={type:'salvaged'};
+    if(!p){note({type:'corrupt'});return defaults();}
+    note({type:'salvaged'});
   }
   try{
-    if(!p||typeof p!=='object'||Array.isArray(p)){loadIssue={type:'corrupt'};return defaults();}
-    if(!applyMigrations(p))return defaults();
+    if(!p||typeof p!=='object'||Array.isArray(p)){note({type:'corrupt'});return defaults();}
+    if(!applyMigrations(p)){if(!probe)setLoadVerdict(loadIssue||{type:'future'});return defaults();}
     const tasks=asArray(p.tasks).filter(Boolean).map(function(t){
       if(!Array.isArray(t.domainIds)||!t.domainIds.length)t.domainIds=['d_default'];
       if(!Array.isArray(t.scoreTypes)||!t.scoreTypes.length)t.scoreTypes=['vitality'];
@@ -788,6 +783,8 @@ function parseState(raw){
       return normalizeTaskNums(t);
     });
     const domains=asArray(p.domains).filter(Boolean);
+    // 领域没有归档语义（archived 从未有写入点）：旧存档若带该字段，读入时直接丢弃
+    domains.forEach(function(d){if(d&&typeof d==='object')delete d.archived;});
     if(!domains.length)domains.push({id:'d_default',name:'默认'});
     const collections=asArray(p.collections).filter(Boolean);
     if(!collections.length)collections.push({id:'c_default',name:'默认'});
@@ -828,7 +825,7 @@ function parseState(raw){
     const assetDefs=normalizeAssetDefs(p.assetDefs,cards);
     // 余额键按定义通用补齐：不再特判任何资产 id
     assetDefs.forEach(function(d){if(!Object.prototype.hasOwnProperty.call(cards,d.id))cards[d.id]=0;});
-    return{
+    const out={
       schema:{v:SCHEMA_VERSION,migratedAt:toTs(p.schema&&p.schema.migratedAt)},
       scores:normalizeScores(p.scores),
       domains:domains,
@@ -865,9 +862,12 @@ function parseState(raw){
       flows:normalizeFlows(p.flows),
       ext:extNorm
     };
-  }catch(e){loadIssue={type:'corrupt'};return defaults();}
+    // 解析成功且没有标记损坏（salvaged 仍属不干净）：本次读档视为干净
+    if(!probe&&!loadIssue)setLoadVerdict(null);
+    return out;
+  }catch(e){note({type:'corrupt'});return defaults();}
 }
 
 export function setLoadIssue(v){loadIssue=v;}
 
-export { loadIssue, salvageJSON, normalizeScores, normalizeTaskNums, normalizeAchNums, normalizeProdNums, normalizeProductGate, normalizeProduct, normalizeActivityIndex, normalizeStatsDaily, normalizeAccountSums, normalizeAchievementCounted, normalizePresetNums, normalizeLoanNums, normalizeLogNums, normalizeCards, isValidAssetId, normalizeAssetDef, normalizeAssetDefs, normalizeUseRecipe, normalizeFlows, normalizeAssetMeters, normalizeFlowRunRecord, normalizeFlowRuns, normalizeWatermark, normalizeBudgetSettings, normalizeBudgetRule, normalizeBudgetCategory, normalizeBudgetPeriod, normalizeBudgetLedgerEntry, normalizeBudgets, normalizeProductBudget, normalizeAssetPrice, normalizeProductGrants, normalizeProductExec, normalizeExt, applyMigrations, parseState };
+export { loadIssue, salvageJSON, normalizeScores, normalizeTaskNums, normalizeAchNums, normalizeProdNums, normalizeProductGate, normalizeProduct, normalizeActivityIndex, normalizeStatsDaily, normalizeAccountSums, normalizeAchievementCounted, normalizePresetNums, normalizeLoanNums, normalizeLogNums, normalizeCards, isValidAssetId, normalizeAssetDef, normalizeAssetDefs, normalizeUseRecipe, normalizeFlows, normalizeAssetMeters, normalizeFlowRunRecord, normalizeFlowRuns, normalizeBudgetSettings, normalizeBudgetRule, normalizeBudgetCategory, normalizeBudgetPeriod, normalizeBudgetLedgerEntry, normalizeBudgets, normalizeProductBudget, normalizeAssetPrice, normalizeProductGrants, normalizeProductExec, normalizeExt, applyMigrations, parseState };

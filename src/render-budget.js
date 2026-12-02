@@ -59,7 +59,7 @@ function budgetCatCardHTML(cat,ts){
   const rules=(cat.rules||[]).filter(function(x){return x.enabled;});
   const cur=currencyOf(cat);
   let html='<div class="bg-card'+(cat.enabled?'':' off')+'">';
-  html+='<div class="bg-head"><div class="bg-name">'+esc(cat.name)+(cur!=='CNY'?' <span class="tag">'+esc(cur)+'</span>':'')+(cat.archived?' <span class="tag">已归档</span>':'')+'</div>';
+  html+='<div class="bg-head"><div class="bg-name">'+esc(cat.name)+(cur!=='CNY'?' <span class="tag">'+esc(cur)+'</span>':'')+'</div>';
   html+='<div class="bg-head-actions">';
   html+='<button class="btn btn-sm" onclick="openQuickRecordModal(\''+escAttr(cat.id)+'\')">记一笔</button>';
   html+='<button class="btn btn-sm" onclick="openBudgetCatModal(\''+escAttr(cat.id)+'\')">编辑</button>';
@@ -73,7 +73,7 @@ function budgetCatCardHTML(cat,ts){
   if(rb.refund)html+='<span class="bg-badge">本期退回 '+fmt(rb.refund)+'</span>';
   if(rb.reversal)html+='<span class="bg-badge">本期冲正 '+fmt(rb.reversal)+'</span>';
   if(p.topupAmount)html+='<span class="bg-badge">扩容 '+fmt(p.topupAmount)+'（花费 '+fmt(p.topupCost)+'）</span>';
-  if(p.penalizedOverspend)html+='<span class="bg-badge">已计惩罚水位 '+fmt(p.penalizedOverspend)+'</span>';
+  if(p.penalizedOverspend)html+='<span class="bg-badge">惩罚判定水位 '+fmt(p.penalizedOverspend)+'</span>';
   if(p.rewardSettled)html+='<span class="bg-badge ok">已结算'+(p.rewardAmount?' +'+fmt(p.rewardAmount):'')+'</span>';
   if(!cat.enabled)html+='<span class="bg-badge">已停用</span>';
   html+='</div>';
@@ -176,7 +176,7 @@ function renderBudget(){
   if(per)per.textContent=cats.length?groups.map(function(g){return money(g.spent,g.code)+' / '+money(g.limit,g.code);}).join(' · '):'—';
   const sub=document.getElementById('bPeriodSub');
   if(sub){
-    const enabledCount=cats.filter(function(c){return c.enabled&&!c.archived;}).length;
+    const enabledCount=cats.filter(function(c){return c.enabled;}).length;
     sub.textContent=enabledCount+' 个启用分类'+(groups.length>1?' · '+groups.length+' 种币种':'');
   }
   const box=document.getElementById('budgetCategories');
@@ -210,7 +210,7 @@ function fillBudgetDomainSelect(selected){
   const sel=document.getElementById('budgetCatDefaultDomain');
   if(!sel)return;
   sel.innerHTML='<option value="">不设置（进度类规则需单独选领域）</option>'+state.domains.map(function(d){
-    return '<option value="'+escAttr(d.id)+'"'+(d.id===selected?' selected':'')+'>'+esc(d.name)+(d.archived?'（已归档）':'')+'</option>';
+    return '<option value="'+escAttr(d.id)+'"'+(d.id===selected?' selected':'')+'>'+esc(d.name)+'</option>';
   }).join('');
 }
 function budgetRuleDefault(kind){
@@ -252,7 +252,7 @@ function budgetRuleCardHTML(rule,idx){
     return '<option value="'+k+'"'+(kind===k?' selected':'')+'>'+BUDGET_RULE_NAMES[k]+'</option>';
   }).join('');
   const domainOpts='<option value="">使用分类默认领域</option>'+state.domains.map(function(d){
-    return '<option value="'+escAttr(d.id)+'"'+(target.domainId===d.id?' selected':'')+'>'+esc(d.name)+(d.archived?'（已归档）':'')+'</option>';
+    return '<option value="'+escAttr(d.id)+'"'+(target.domainId===d.id?' selected':'')+'>'+esc(d.name)+'</option>';
   }).join('');
   let html='<div class="brule-card" data-idx="'+idx+'">';
   html+='<div class="brule-head">';
@@ -497,6 +497,10 @@ function saveBudgetCategory(){
   if(odEnabled&&(!isFinite(odRate)||odRate<=0))errs.push({field:'budgetOdRate',msg:'扩容汇率必须大于 0'});
   if(!isFinite(odMaxCost)||odMaxCost<0)errs.push({field:'budgetOdMaxCost',msg:'扩容花费上限不能为负'});
   if(errs.length){const first=rejectFields('budgetCatModal',errs);if(!first)toast(errs[0].msg,'err');return}
+  // 软提示：打了扩容却没配惩罚时，超支只会花货币买额度，不会扣分。不阻断保存（系统不替用户做主）
+  if(odEnabled&&!budDraftRules.some(function(r){return r&&r.kind==='penalty'&&r.enabled;})){
+    if(!confirm('该分类开启了扩容但没有超支惩罚：超支时只会花货币买额度，不会扣分。仍然保存？'))return;
+  }
   // 「每期最多扩额度」不再单独填写：由花费上限 × 汇率自动换算（与引擎校验同一口径）
   const odRateSafe=isFinite(odRate)&&odRate>0?odRate:2;
   const odMaxReality=odMaxCost*odRateSafe;
@@ -549,7 +553,7 @@ function saveBudgetCategory(){
     delete bd.current[old.id];
   }
   const cat={
-    id:budEditingId||uid(),name:name.slice(0,40),enabled:enabled,archived:old?!!old.archived:false,
+    id:budEditingId||uid(),name:name.slice(0,40),enabled:enabled,
     cycle:cycle,anchor:anchor,limit:round4(limit),currency:currency,defaultProgressDomainId:did,
     rules:JSON.parse(JSON.stringify(budDraftRules)).sort(function(a,b){return (a.priority||0)-(b.priority||0);}),
     overdraft:{enabled:odEnabled,currency:odCurrency,rate:Math.max(0.0001,odRateSafe),maxRealityPerPeriod:Math.max(0,round4(odMaxReality)),maxCostPerPeriod:Math.max(0,round4(odMaxCost))},
@@ -586,7 +590,7 @@ function confirmDelBudgetCategory(id){
   });
 }
 function openQuickRecordModal(catId){
-  const cats=BudgetEngine.categories().filter(function(c){return c.enabled&&!c.archived;});
+  const cats=BudgetEngine.categories().filter(function(c){return c.enabled;});
   if(!cats.length){
     toast('请先创建一个可用的预算分类','err');
     openBudgetCatModal();
@@ -687,13 +691,23 @@ function budgetPreviewHTML(plan,base){
   if(plan.refund)html+='<div class="qr-line"><span>本期冲正</span><span>-'+money(plan.refund,cur)+'（不计入结余奖励）</span></div>';
   html+='<div class="qr-line"><span>有效额度</span><span>'+money(plan.limitAfter,cur)+(plan.topup.amount?'（含本次扩容 '+money(plan.topup.amount,cur)+'）':'')+'</span></div>';
   if(plan.overspendAfter)html+='<div class="qr-line danger"><span>本期超支</span><span>'+money(plan.overspendAfter,cur)+(plan.deltaOverspend?' · 本次新增 '+money(plan.deltaOverspend,cur):'')+'</span></div>';
-  if(plan.effects&&plan.effects.length){
+  const fx=plan.effects||[];
+  // 只认本笔计划：penalizedOverspend 会被无条件抬升，不能用来判断“有没有处置”
+  const penFired=fx.some(function(e){return e.kind==='penalty';});
+  const penRules=((plan.cat&&plan.cat.rules)||[]).filter(function(r){return r&&r.kind==='penalty'&&r.enabled;});
+  if(fx.length){
     html+='<div class="qr-effects">';
-    plan.effects.forEach(function(e){
+    fx.forEach(function(e){
       html+='<div class="qr-effect '+(e.kind==='penalty'?'danger':'ok')+'">'+esc(e.desc)+'</div>';
     });
     html+='</div>';
-  }else{
+  }
+  // 超支但本笔没有任何惩罚：必须显式说明，否则“只列了反哺”或“什么都没列”都会被读成系统会处置
+  if(plan.overspendAfter>0&&!penFired){
+    html+=penRules.length
+      ?'<div class="qr-effect muted">本笔未触发已配置的惩罚（条件未满足/已达每期上限）</div>'
+      :'<div class="qr-effect danger">本期已超支 '+money(plan.overspendAfter,cur)+'，该分类未配置超支惩罚，本笔不会产生额外后果</div>';
+  }else if(!fx.length){
     html+='<div class="qr-effect muted">本次不触发惩罚或反哺</div>';
   }
   if(plan.topup.amount){
@@ -715,8 +729,10 @@ function budgetPreviewHTML(plan,base){
       html+=esc(n.reason||'扩容额度或货币不足');
     }
     html+='</div>';
-  }else if(base&&base.overspendAfter>0){
-    html+='<div class="qr-alert danger">本次记账会让本期超支 '+money(base.overspendAfter,cur)+'，确认后将按规则结算惩罚。</div>';
+  }else if(plan.overspendAfter>0){
+    // 用 plan 而不是 base：勾选扩容后 base 仍带着“未扩容才超支”的旧值，会谎报超支
+    html+='<div class="qr-alert'+(penFired?' danger':'')+'">本次记账会让本期超支 '+money(plan.overspendAfter,cur)
+      +(penFired?'，确认后将按规则结算惩罚。':'。')+'</div>';
   }
   if(plan.insufficient){
     html+='<div class="qr-alert danger">'+esc(plan.insufficient.reason)+' · 整笔将被拒绝，不会只记一半。</div>';

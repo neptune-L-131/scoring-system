@@ -64,6 +64,8 @@ function choreDailyDecay(count,cfg){return round2(count*choreTierRate(count,cfg)
 // 批量结算池：每件「可结算的完成」一项。
 // 一次性杂事沿用 done && !settled；循环杂事按完成历史逐条计，同一 due 只算一件，
 // 因此同一循环杂事每个周期最多贡献一件，不会被重复计入批次。
+// 同一 due 的槽位先占后判：已结算 / 已作废（取消勾选但本期已结算）的条目都占位，
+// 后面的同 due 记录不再入池——取消后重勾不会把同一期再发一次。
 function choreSettlePool(){
   const out=[];
   (state.chores||[]).forEach(function(c){
@@ -72,10 +74,12 @@ function choreSettlePool(){
       const hist=Array.isArray(c.history)?c.history:[];
       const seen=Object.create(null);
       hist.forEach(function(e){
-        if(!e||e.settled===true)return;
+        if(!e)return;
         const key=String(Number(e.due)||0);
         if(seen[key])return;
         seen[key]=1;
+        if(e.voided===true)return;
+        if(e.settled===true)return;
         out.push({chore:c,entry:e,at:Number(e.ts)||0});
       });
       return;

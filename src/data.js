@@ -1,6 +1,7 @@
+import { aiBriefJSON } from './ai-view.js';
 import { BudgetEngine } from './budget.js';
 import { BACKUP_KEY, SCHEMA_VERSION } from './constants.js';
-import { loadIssue, parseState, setLoadIssue, setPersistBlocked } from './normalize.js';
+import { loadIssue, parseState, resolveLoadVerdict, setLoadIssue } from './normalize.js';
 import { commit } from './persist.js';
 import { setState, state } from './state.js';
 import { toast } from './toast.js';
@@ -27,6 +28,16 @@ function exportData(){
   markBackup();
   toast('数据已导出');
 }
+// AI 摘要导出：与 window.__ai / 未来 MCP 共用 ai-view 的唯一序列化（不在这里另拼一份）。
+function exportAIBrief(){
+  const text=aiBriefJSON();
+  const blob=new Blob([text],{type:'application/json'});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');
+  a.href=url;a.download='计分系统_AI_'+new Date().toISOString().slice(0,10)+'.json';
+  a.click();URL.revokeObjectURL(url);
+  toast('AI 摘要已导出');
+}
 function importData(ev){
   const f=ev.target.files[0];if(!f)return;
   const r=new FileReader();
@@ -39,13 +50,14 @@ function importData(ev){
       const iv=probe&&probe.schema?probe.schema.v:0;
       if(!probe||typeof probe!=='object'||Array.isArray(probe)||!probe.scores||typeof iv!=='number'||iv<3||iv>SCHEMA_VERSION)throw 0;
     }catch(err){toast('导入失败：仅支持 v3～v'+SCHEMA_VERSION+' 导出的数据','err');return;}
-    // 统一走 parseState 的迁移口径，避免导入/加载两套迁移规则漂移
+    // 统一走 parseState 的迁移口径，避免导入/加载两套迁移规则漂移。
+    // probe：导入内容是候选，解析失败不能锁死当前存档的写盘状态。
     setLoadIssue(null);
-    const s=parseState(raw);
+    const s=parseState(raw,{probe:true});
     if(loadIssue){toast('导入失败：格式不正确','err');return;}
     setState(s);
     // 用户已显式导入：解除读档失败造成的写入暂停
-    setPersistBlocked(false);
+    resolveLoadVerdict();
     const rb=document.getElementById('recoverBar');if(rb)rb.style.display='none';
     // 导入后补一次预算结算：导入的历史周期应立刻结清，不必等下次记账
     BudgetEngine.reconcileAll();
@@ -54,4 +66,4 @@ function importData(ev){
   r.readAsText(f);ev.target.value='';
 }
 
-export { markBackup, maybeBackupReminder, exportData, importData };
+export { markBackup, maybeBackupReminder, exportData, exportAIBrief, importData };

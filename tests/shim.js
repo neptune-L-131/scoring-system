@@ -59,7 +59,7 @@ const EXPORT_NAMES = [
   'reaggEntry', 'rebuildStats', 'noteAchievementEarned', 'pruneActivityBucket',
   'noteCheckinActivity', 'activityCountForDomain', 'applyCheckinGain', 'recalcTaskHistory',
   // 预置状态 / 归一化
-  'defaultWatermark', 'newExtState', 'defaults', 'salvageJSON', 'toNum', 'toTs', 'asArray',
+  'newExtState', 'defaults', 'salvageJSON', 'toNum', 'toTs', 'asArray',
   'normalizeScores', 'normalizeTaskNums', 'normalizeAchNums', 'normalizeProdNums',
   'normalizeProductGate', 'normalizeProduct', 'dateKeyOffset', 'normalizeActivityIndex',
   'normalizeStatsDaily', 'normalizeAccountSums', 'normalizeAchievementCounted',
@@ -68,7 +68,7 @@ const EXPORT_NAMES = [
   'normalizeAssetPrice', 'normalizeProductGrants', 'normalizeProductExec',
   'normalizeFlows', 'normalizeAssetMeters', 'normalizeFlowRunRecord', 'normalizeFlowRuns',
   'defaultAssetDef', 'defaultAssetDefs',
-  'normalizeWatermark', 'normalizeBudgetSettings', 'normalizeBudgetRule',
+  'normalizeBudgetSettings', 'normalizeBudgetRule',
   'normalizeBudgetCategory', 'normalizeBudgetPeriod', 'normalizeBudgetLedgerEntry',
   'normalizeBudgets', 'normalizeProductBudget', 'normalizeExt', 'applyMigrations', 'parseState',
   'defaultBudgetSettings', 'defaultBudgetsState', 'defaultProductGate', 'tierCurrency',
@@ -88,6 +88,25 @@ const EXPORT_NAMES = [
   'isPointMetric', 'isAssetMetric', 'isAssetHoldMetric', 'assetCatName', 'assetLogMeta',
   'isAffairMetric', 'isChoreMetric', 'isStage1Metric', 'isGateMetric',
   'legacyGateCondition', 'gateConditionOf', 'gateFailReasons', 'evaluateProductGate',
+  // 记分卡引擎（第三批：词表 / 求值 / 校验 / 周冻结 / 回溯）
+  'SCORE_METRICS', 'SCORE_METRIC_KEYS', 'SCORE_AGGS', 'SCORE_AGG_NAMES',
+  'rev0Card', 'rev0Rev', 'normalizeCap', 'normalizeTerm', 'normalizeScorecardRev',
+  'normalizeWeekRecord', 'defaultScorecards', 'normalizeScorecards', 'scorecardStore',
+  'activeScorecard', 'evaluateScorecard', 'evaluateWeek', 'validateScorecard', 'fixtureCheck',
+  'freezeClosedWeeks', 'listFrozenWeeks', 'recomputeWeeks', 'weekRecordBytes',
+  'scorecardOf', 'scorecardList', 'scorecardHistory',
+  'createScorecard', 'saveScorecardRev', 'setActiveScorecard',
+  // 记分卡编辑界面（第四批：银行页账单 / 编辑弹窗 / 回溯只读）
+  'renderScorecardPanel', 'openScorecardEditor', 'openScorecardNew',
+  'scorecardAddRow', 'scorecardRemoveRow', 'scorecardRowChanged',
+  'saveScorecard', 'scorecardSwitch', 'toggleScorecardBackfill',
+  // AI 透明层 L0（纯投影，只读 state）
+  'aiBrief', 'aiBriefJSON', 'aiSerialize', 'AI_SCHEMA', 'AI_LAYER', 'AI_STALL_DAYS',
+  // AI 透明层 L1 实体 + why + 判定留痕（第二批）
+  'aiEntities', 'aiEntityItems', 'AI_KINDS', 'KIND_META', 'L1_MAX_BYTES',
+  'aiWhy', 'TOPICS',
+  'TRACE_KEEP', 'normalizeTraceEntry', 'normalizeTraces', 'recordFlowTrace', 'recordBudgetTrace',
+  'removeFlowTraces', 'listTraces', 'traceCoverage', 'traceLostBefore',
   // 业务纯函数
   'checkIn', 'exemptTaskCore', 'buyProduct', 'saveProdData',
   'calcCheckIn', 'calcSkip', 'choreCfg', 'choreFreshDays', 'choreBaseTs', 'choreOverdueDays',
@@ -104,6 +123,9 @@ const EXPORT_NAMES = [
   'restoreAffairDeletion', 'AFFAIR_DELETE_UNDO_LIMIT',
   // 项目完成时自动判定委派杂事（第 6 轮 B4：只写完成态、不结算）
   'affairAutoCompleteDelegatedChores',
+  // AI 接口（affair-core.js）：创建 / 只读快照 / 推进 / 纯预算判定 / 步骤完成 / 追加步骤 / 列表
+  'affairCreate', 'affairGet', 'affairList', 'affairAdvance', 'affairCompleteStep', 'affairAddStepCore',
+  'affairPlanBudget',
   // 跨域 / 结构操作
   'archiveIdleEntities', 'assetGrantPlan', 'assetGrantCore', 'createEntitiesFromTemplate', 'schedulerTick',
   'processLoans', 'processChoreDecay', 'processDailyTaskDebts',
@@ -125,6 +147,7 @@ const EXPORT_NAMES = [
   'validateAssetDraft', 'assetReferencesOf', 'renderAssetDefs',
   'openAssetModal', 'handleAssetSave', 'toggleAssetEnabled',
   'archiveAssetDef', 'unarchiveAssetDef', 'delAssetDef',
+  'openAssetAdjustModal', 'adjustAssetBalance', 'confirmAssetAdjust',
   // 动作流前台 UI（阶段 4 S9）
   'validateFlowDraft', 'sanitizeFlowSteps', 'renderFlowPanel', 'flowUndoBlockReason', 'flowRunLine',
   'flowErrorText', 'flowUndoErrorText', 'openFlowModal', 'closeFlowModal',
@@ -132,12 +155,13 @@ const EXPORT_NAMES = [
   'flowStepParamChanged', 'flowStepMove', 'flowStepDelete', 'flowAddStep',
   'flowAddBranch', 'toggleFlowEnabled', 'delFlow', 'delCurrentFlow', 'dryRunFlow', 'executeFlow', 'undoFlowRunUI',
   // 常量（按值导出）
-  'SCHEMA_VERSION', 'LOG_MAX', 'LOG_DISPLAY', 'SHADOW_MAX', 'AUDIT_MAX',
+  'SCHEMA_VERSION', 'LOG_MAX', 'LOG_DISPLAY', 'SHADOW_MAX',
   'ASSET_VERSION', 'FLOW_VERSION', 'FLOW_MAX_STEPS', 'FLOW_RUN_KEEP',
   'BUDGET_LEDGER_MAX', 'BUDGET_PERIOD_KEEP', 'ACTIVITY_MAX_DAYS', 'STATS_VERSION',
   'STATS_KEEP_DAYS', 'STAGE_NAMES', 'BUDGET_RULE_NAMES', 'BUDGET_TARGET_NAMES',
   'PROD_TIERS', 'PROD_TIER_NAMES', 'SHADOW_SRC_NAMES', 'WEEK_ANCHOR_NAMES',
   'AFFAIR_CURVES', 'COND_METRIC_KEYS', 'COND_POINT_METRICS', 'COND_GATE_METRICS',
+  'SCORECARD_VERSION', 'SCORECARD_MAX_TERMS', 'SCORECARD_WEEK_KEEP', 'SCORE_ABS_MAX',
   // 引擎对象
   'Ledger', 'BudgetEngine', 'UNDO_ADAPTERS',
 ];
@@ -277,9 +301,11 @@ async function loadFromModules() {
     'flow-engine.js',
     'events.js',
     'event-bus.js',
-    'library.js', 'work-ui-state.js', 'shell.js', 'chore-render.js', 'render-work.js', 'entity-convert.js', 'render-bank.js', 'asset-ui.js', 'render-shop.js',
+    'library.js', 'work-ui-state.js', 'shell.js', 'chore-render.js', 'affair-core.js', 'affair-panel.js', 'affair-modal.js', 'affair-axes.js', 'render-work.js', 'entity-convert.js', 'render-bank.js', 'asset-ui.js', 'render-shop.js',
     'render-budget.js', 'cycle.js', 'cond-ui.js', 'flow-ui.js', 'asset-use.js', 'ui-events.js', 'undo.js',
-    'modals.js', 'data.js', 'pwa.js', 'debug.js', 'startup.js',
+    'modals.js', 'data.js',
+    'trace.js', 'score.js', 'score-panel.js', 'ai-common.js', 'ai-view.js', 'ai-entities.js', 'ai-why.js',
+    'pwa.js', 'debug.js', 'startup.js',
   ];
   const api = {};
   const missingFiles = [];
